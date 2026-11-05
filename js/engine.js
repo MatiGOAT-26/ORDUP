@@ -250,6 +250,17 @@ function visibleEvents(state, date) {
   });
 }
 
+function plusMinutes(value, amount) {
+  const total = Math.min(23 * 60 + 59, Math.max(0, toMin(value || "19:00") + amount));
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function dinnerSpan(routine = {}) {
+  const start = routine.dinner || "19:00";
+  const end = routine.dinnerEnd && toMin(routine.dinnerEnd) > toMin(start) ? routine.dinnerEnd : plusMinutes(start, 30);
+  return { start, end };
+}
+
 function liveSessions(state, date) {
   return state.sessions.filter((session) => session.date === date && session.status !== "removed");
 }
@@ -336,19 +347,20 @@ export function agenda(state, date) {
       status: session.status,
     });
   }
-  const routine = state.user.routine;
+  const routine = state.user.routine || {};
+  const dinner = dinnerSpan(routine);
   items.push({
-    kind: "routine",
+    kind: "event",
     key: `dinner-${date}`,
     id: "dinner",
     title: "Dinner",
     date,
-    start: routine.dinner,
-    end: routine.dinnerEnd,
-    startMin: toMin(routine.dinner),
-    endMin: toMin(routine.dinnerEnd),
+    start: dinner.start,
+    end: dinner.end,
+    startMin: toMin(dinner.start),
+    endMin: toMin(dinner.end),
     color: "#B7A7D6",
-    subtitle: "Protected time",
+    subtitle: "Every day",
     location: "Home",
   });
   return items.sort((a, b) => a.startMin - b.startMin || a.title.localeCompare(b.title));
@@ -493,11 +505,12 @@ export function busyBlocks(state, date, options = {}) {
       id: chore.id,
     });
   }
+  const dinner = dinnerSpan(routine);
   blocks.push({
     kind: "dinner",
     title: "Dinner",
-    start: toMin(routine.dinner),
-    end: toMin(routine.dinnerEnd),
+    start: toMin(dinner.start),
+    end: toMin(dinner.end),
   });
   for (const block of state.user.preferences.unavailable || []) {
     if (block.day == null || block.day === weekday(date)) {

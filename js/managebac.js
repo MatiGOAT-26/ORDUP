@@ -29,14 +29,26 @@ export function profileFromGoogleName(raw) {
   return { name: value, grade: "" };
 }
 
+const HOST_LABELS = new Set(["com", "edu", "hk", "org", "net", "sch", "uk", "us", "cn", "au", "sg"]);
+const ROLE_LABELS = new Set(["student", "students", "stu", "mail", "email"]);
+
+export function schoolLabels(email) {
+  const domain = String(email || "").trim().toLowerCase().split("@")[1] || "";
+  if (!domain || GENERIC_EMAIL.has(domain)) return [];
+  return domain.split(".").filter((label) => label.length >= 2 && !ROLE_LABELS.has(label) && !HOST_LABELS.has(label));
+}
+
+export function schoolHostFromEmail(email) {
+  const school = schoolLabels(email)[0] || "";
+  if (!school) return "";
+  return normalizeSchool(`${school}.managebac.com`);
+}
+
 export function schoolMatchesEmail(email, schoolHost) {
   const host = normalizeSchool(schoolHost);
-  const domain = String(email || "").trim().toLowerCase().split("@")[1] || "";
-  if (!host || !domain || GENERIC_EMAIL.has(domain)) return false;
-  const school = host.split(".")[0];
-  const labels = domain.split(".").filter((label) => !["student", "students", "stu", "mail", "email"].includes(label));
-  if (labels.includes(school)) return true;
-  return labels.some((label) => school.length >= 3 && (label.startsWith(school) || school.startsWith(label)));
+  if (!host) return false;
+  const subdomain = host.split(".")[0];
+  return schoolLabels(email).includes(subdomain);
 }
 
 export function apiHostFor(schoolHost, chosen) {
@@ -69,81 +81,6 @@ export function dueDate(value, today) {
   return match ? match[1] : addDays(today, 7);
 }
 
-export const GOOGLE_LOGIN_URL = "https://accounts.google.com/v3/signin/accountchooser?continue=" + encodeURIComponent("https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2Fpersonal-info&hl=en&flowName=GlifWebSignIn&flowEntry=ServiceLogin") + "&hl=en&flowName=GlifWebSignIn&flowEntry=AccountChooser";
-
-export function accountFromText(text) {
-  const source = String(text || "");
-  let email = "";
-  for (const found of source.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || []) {
-    const lowered = found.toLowerCase();
-    if (lowered.endsWith("@google.com") || lowered.startsWith("noreply") || lowered.startsWith("no-reply")) continue;
-    email = lowered;
-    break;
-  }
-  const lines = source.split(/\n/).map((line) => line.trim()).filter(Boolean);
-  let name = "";
-  for (let index = 0; index < lines.length; index += 1) {
-    if (lines[index].toLowerCase() !== "name" || index + 1 >= lines.length) continue;
-    const candidate = lines[index + 1].trim();
-    if (candidate && !candidate.includes("@") && !["email", "profile picture"].includes(candidate.toLowerCase())) {
-      name = candidate;
-      break;
-    }
-  }
-  return { name, email };
-}
-
-export function watchGoogleLogin(tab) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const started = Date.now();
-    const stop = () => {
-      settled = true;
-      window.removeEventListener("message", onMessage);
-      clearInterval(timer);
-    };
-    const onMessage = (event) => {
-      if (settled || event.origin !== location.origin) return;
-      const data = event.data || {};
-      if (data.type !== "ordup-google") return;
-      const name = String(data.name || "").trim();
-      const email = String(data.email || "").trim();
-      if (!name && !email) return;
-      stop();
-      resolve({ name, email });
-    };
-    let readable = false;
-    window.addEventListener("message", onMessage);
-    const timer = setInterval(() => {
-      if (settled) return;
-      const waited = Date.now() - started;
-      if (!tab || tab.closed || (waited > 1500 && !readable)) {
-        if (waited > 1500 && !readable) {
-          stop();
-          reject(new Error("unread"));
-        }
-        return;
-      }
-      if (waited > 4 * 60 * 1000) {
-        stop();
-        reject(new Error("Finish signing in on the Google tab, then press Login with Google again."));
-        return;
-      }
-      let text = "";
-      try {
-        text = tab.document?.body?.innerText || "";
-        readable = true;
-      } catch {
-        return;
-      }
-      const account = accountFromText(text);
-      if (!account.name && !account.email) return;
-      stop();
-      resolve(account);
-    }, 800);
-  });
-}
-
 let running = null;
 
 export function syncManageBac(state) {
@@ -152,24 +89,6 @@ export function syncManageBac(state) {
     running = null;
   });
   return running;
-}
-
-export async function beginGoogleSignIn() {
-  const start = await portal("/api/google/login", {});
-  if (start.error) throw new Error(start.error);
-  const deadline = Date.now() + 4 * 60 * 1000;
-  while (Date.now() < deadline) {
-    await wait(1500);
-    const status = await portal("/api/google/status", {});
-    if (status.state === "ready" && status.email) {
-      return {
-        email: String(status.email).trim().toLowerCase(),
-        name: String(status.name || "").trim(),
-      };
-    }
-    if (status.state === "error") throw new Error(status.error || "Google sign-in didn’t finish.");
-  }
-  throw new Error("Google sign-in is still waiting. Finish it on Google’s page, then try again.");
 }
 
 export async function beginSignIn(schoolHost, email) {
@@ -228,16 +147,20 @@ async function runSync(state) {
   link.lastError = "";
   try {
     const board = await portal("/api/managebac/announcements", { schoolHost: link.schoolHost });
-    if (!board.error && !board.loggedOut) {
-      state.announcements = [
-        ...(board.year || []).map((item) => announcementFrom(item, "year")),
-        ...(board.classes || []).map((item) => announcementFrom(item, "class")),
-      ].filter((item) => item.title).sort((a, b) => (b.sortAt || 0) - (a.sortAt || 0));
-    }
+    storeAnnouncements(state, board);
   } catch {
     state.announcements ||= [];
   }
   return { added, updated, scheduled };
+}
+
+export function storeAnnouncements(state, board) {
+  if (!board || board.error || board.loggedOut) return false;
+  state.announcements = [
+    ...(board.year || []).map((item) => announcementFrom(item, "year")),
+    ...(board.classes || []).map((item) => announcementFrom(item, "class")),
+  ].filter((item) => item.title).sort((a, b) => (b.sortAt || 0) - (a.sortAt || 0));
+  return true;
 }
 
 function announcementFrom(item, kind) {
@@ -249,7 +172,11 @@ function announcementFrom(item, kind) {
     when: String(item.when || "").trim(),
     sortAt: Number(item.sortAt) || 0,
     description: String(item.description || "").trim(),
-    images: (Array.isArray(item.images) ? item.images : []).filter((src) => String(src).startsWith("data:image/") && String(src).includes(";base64,")).slice(0, 2),
+    images: (Array.isArray(item.images) ? item.images : []).map((src) => String(src || "").trim()).filter((src) => src.startsWith("https://") && src.includes("/attachments/")).slice(0, 2),
+    links: (Array.isArray(item.links) ? item.links : []).map((link) => ({
+      href: String(link?.href || "").trim(),
+      text: String(link?.text || "").trim(),
+    })).filter((link) => /^https?:\/\//i.test(link.href) && !/managebac\./i.test(link.href)).slice(0, 4),
     className: String(item.className || "").trim(),
   };
 }

@@ -15,7 +15,7 @@ import {
   guessChoreMinutes,
   nextChoreDate,
 } from "./engine.js";
-import { isConnected } from "./managebac.js";
+import { isConnected, schoolMatchesEmail } from "./managebac.js";
 import { appearanceOf, GOOGLE_FONTS, isDarkNow } from "./theme.js";
 import {
   WEEKDAYS,
@@ -276,7 +276,7 @@ function tasks(state, today, nowMin) {
       <div class="section-head">
         <h2>Homework and exams</h2>
         <div class="choice-row">
-          ${isConnected(state) ? `<button class="btn ghost" type="button" data-action="sync-managebac" ${state.ui.syncing ? "disabled" : ""}>${state.ui.syncing ? "Syncing…" : "Sync ManageBac"}</button>` : googleButton(Boolean(state.ui.syncing || state.ui.draft?.busy))}
+          ${isConnected(state) ? `<button class="btn ghost" type="button" data-action="sync-managebac" ${state.ui.syncing ? "disabled" : ""}>${state.ui.syncing ? "Syncing…" : "Sync ManageBac"}</button>` : ""}
           <button class="btn primary" type="button" data-action="add-task">Add homework</button>
         </div>
       </div>
@@ -312,9 +312,8 @@ function announcements(state) {
   const items = state.announcements || [];
   const year = newestFirst(items.filter((item) => item.kind === "year"));
   const classes = newestFirst(items.filter((item) => item.kind === "class"));
-  const waiting = state.ui.syncing ? "Loading from ManageBac…" : isConnected(state) ? "Nothing from ManageBac yet." : "Login with Google in the new tab. After Google checks the password, ORDUP opens ManageBac and loads these.";
+  const waiting = state.ui.syncing ? "Loading from ManageBac…" : "Nothing from ManageBac yet.";
   return `
-    ${isConnected(state) ? "" : `<div class="section-head">${googleButton(Boolean(state.ui.syncing))}</div>`}
     <section class="announce-grid">
       <div>
         <div class="section-head"><h2>Year announcements</h2></div>
@@ -326,6 +325,49 @@ function announcements(state) {
       </div>
     </section>
   `;
+}
+
+function announceMedia(item) {
+  const photos = (item.images || []).filter((src) => /^https:\/\/[^/]*managebac\.[^/]+\/attachments\//i.test(src)).map((src) => (
+    `<img class="announce-photo" src="/api/managebac/photo?url=${encodeURIComponent(src)}" alt="" />`
+  )).join("");
+  const links = announcementLinks(item).map((link) => (
+    `<a class="announce-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(link.text || "Open link")}</a>`
+  )).join("");
+  return `${photos}${links ? `<div class="announce-links">${links}</div>` : ""}`;
+}
+
+function announcementLinks(item) {
+  const found = [];
+  const seen = new Set();
+  const add = (href, text) => {
+    const cleanHref = String(href || "").trim().replace(/[),.;]+$/, "");
+    if (!/^https?:\/\//i.test(cleanHref) || /managebac\./i.test(cleanHref) || seen.has(cleanHref)) return;
+    seen.add(cleanHref);
+    const label = String(text || "").trim();
+    const host = linkLabel(cleanHref).replace(/^Open /, "");
+    const usable = label && !/^https?:\/\//i.test(label) && label.replace(/^www\./, "") !== host;
+    found.push({ href: cleanHref, text: usable ? label : linkLabel(cleanHref) });
+  };
+  for (const link of item.links || []) add(link.href, link.text);
+  for (const match of String(item.description || "").matchAll(/https?:\/\/[^\s<>"']+/g)) add(match[0], "");
+  return found.slice(0, 4);
+}
+
+function linkLabel(href) {
+  try {
+    return `Open ${new URL(href).hostname.replace(/^www\./, "")}`;
+  } catch {
+    return "Open link";
+  }
+}
+
+function linkedCopy(text) {
+  return String(text || "").split(/(https?:\/\/[^\s]+)/g).map((part) => {
+    if (!/^https?:\/\//.test(part)) return esc(part);
+    const href = part.replace(/[),.;]+$/, "");
+    return `<a class="announce-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(href)}</a>`;
+  }).join("");
 }
 
 function newestFirst(items) {
@@ -354,44 +396,59 @@ function whenRank(value) {
   return Date.UTC(year, months[key], Number(named[2]));
 }
 
-function yearCard(item) {
-  const copy = item.description || (item.images?.length ? "" : "No description.");
+function classLabel(name) {
+  return String(name || "").replace(/^\s*\d{4}\s*[-–]\s*\d{2,4}\s*:\s*/, "").trim();
+}
+
+function messageHead(item) {
+  const subject = classLabel(item.className);
   return `
-    <article class="task-card announce-card">
-      <strong>${esc(item.title)}</strong>
-      <span>${esc(item.teacher)}${item.when ? ` · ${esc(item.when)}` : ""}</span>
-      ${copy ? `<p class="announce-copy">${esc(copy)}</p>` : ""}
-      ${(item.images || []).map((src) => `<img class="announce-photo" src="${esc(src)}" alt="" />`).join("")}
-    </article>
+    <strong>${esc(item.teacher || "Teacher")}</strong>
+    <strong>${esc(item.title)}</strong>
+    ${subject ? `<span>${esc(subject)}</span>` : ""}
+    ${item.when ? `<span>${esc(item.when)}</span>` : ""}
   `;
 }
 
-function classCard(item) {
-  const where = [item.className, item.when].filter(Boolean).join(" · ");
+function messageBody(item) {
+  const copy = item.description || ((item.images || []).length || announcementLinks(item).length ? "" : "No description.");
   return `
-    <button class="task-card announce-card" type="button" data-action="open-announcement" data-id="${esc(item.id)}">
-      <span>${esc(item.teacher)}${where ? ` · ${esc(where)}` : ""}</span>
-      <strong>${esc(item.title)}</strong>
-    </button>
+    ${announceMedia(item)}
+    ${copy ? `<p class="announce-copy">${linkedCopy(copy)}</p>` : ""}
+  `;
+}
+
+function yearCard(item) {
+  return `<article class="task-card announce-card">${messageHead(item)}${messageBody(item)}</article>`;
+}
+
+function classCard(item) {
+  return `
+    <article class="task-card announce-card">
+      <button type="button" data-action="open-announcement" data-id="${esc(item.id)}">
+        ${messageHead(item)}
+      </button>
+      ${messageBody(item)}
+    </article>
   `;
 }
 
 function announcementSheet(state) {
   const item = (state.announcements || []).find((entry) => entry.id === state.ui.sheet?.id);
   if (!item) return "";
-  const copy = item.description || (item.images?.length ? "" : "No description.");
-  const where = [item.className, item.when].filter(Boolean).join(" · ");
+  const subject = classLabel(item.className);
+  const where = [subject, item.when].filter(Boolean).join(" · ");
   return `
     <header class="sheet-head">
       <div>
-        <p class="kicker">${esc(item.teacher)}${where ? ` · ${esc(where)}` : ""}</p>
+        <strong>${esc(item.teacher || "Teacher")}</strong>
         <h2>${esc(item.title)}</h2>
+        ${where ? `<p class="kicker">${esc(where)}</p>` : ""}
       </div>
       <button class="icon-btn" type="button" data-action="close-sheet" aria-label="Close">×</button>
     </header>
     <div class="sheet-body">
-      ${copy ? `<p class="announce-copy">${esc(copy)}</p>` : ""}
-      ${(item.images || []).map((src) => `<img class="announce-photo" src="${esc(src)}" alt="" />`).join("")}
+      ${messageBody(item)}
     </div>
   `;
 }
@@ -566,7 +623,7 @@ function sheet(state, today, nowMin) {
   }[current.type];
   if (!body) return "";
   const centered = current.type === "test-confirm" || current.type === "test-time";
-  const wide = current.type === "ai" ? "ai" : "";
+  const wide = current.type === "ai" ? "ai" : current.type === "settings" ? "wide" : "";
   return `
     <div class="scrim ${centered ? "center" : ""}" data-action="close-sheet">
       <section class="sheet ${wide} ${centered ? "center" : ""}" data-action="noop" role="dialog" aria-modal="true" aria-label="${centered ? "Mark as test" : "Panel"}">
@@ -780,6 +837,11 @@ function testTime(state) {
   `;
 }
 
+function dinnerPlus(value) {
+  const total = Math.min(23 * 60 + 59, Math.max(0, toMin(value || "19:00") + 30));
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
 function detailSheet(state, today) {
   const { kind, id, date } = state.ui.sheet;
   if (kind === "session") {
@@ -840,8 +902,23 @@ function detailSheet(state, today) {
       </div>
     `;
   }
-  if (kind === "routine") {
-    return `<header class="sheet-head"><div><p class="kicker">Routine</p><h2>Dinner</h2></div><button class="icon-btn" type="button" data-action="close-sheet" aria-label="Close">×</button></header><div class="sheet-body"><p>${formatRange(state.user.routine.dinner, state.user.routine.dinnerEnd)} is kept free. Homework won’t be placed on top of it.</p><button class="btn ghost" type="button" data-action="open-profile">Edit routine</button></div>`;
+  if (id === "dinner" || kind === "routine") {
+    const routine = state.user.routine || {};
+    const draft = state.ui.draft || {};
+    const start = draft.dinner || routine.dinner || "19:00";
+    const end = draft.dinnerEnd || (routine.dinnerEnd && toMin(routine.dinnerEnd) > toMin(start) ? routine.dinnerEnd : dinnerPlus(start));
+    return `
+      <header class="sheet-head"><div><p class="kicker">Event</p><h2>Dinner</h2></div><button class="icon-btn" type="button" data-action="close-sheet" aria-label="Close">×</button></header>
+      <div class="sheet-body">
+        <p>Every day. Homework stays off this time.</p>
+        <div class="split">
+          <label class="field">Starts<input data-field="dinner" type="time" value="${esc(start)}" /></label>
+          <label class="field">Ends<input data-field="dinnerEnd" type="time" value="${esc(end)}" /></label>
+        </div>
+        ${draft.error ? `<p class="error">${esc(draft.error)}</p>` : ""}
+        <button class="btn primary full" type="button" data-action="save-dinner">Save</button>
+      </div>
+    `;
   }
   const event = state.events.find((item) => item.id === id);
   if (!event) return "";
@@ -1057,8 +1134,7 @@ function profileSheet(state) {
       <p class="muted">Color, dark mode, and font are saved for ${esc(state.user.name || "this account")}.</p>
       <button class="btn ghost" type="button" data-action="open-settings">Settings</button>
       <h3>Google and ManageBac</h3>
-      <p class="muted">${draft.googleEmail ? `Signed in as ${esc(draft.googleEmail)}.` : "Login with the Google account your school uses."} The button opens a new tab. Google asks for the password there, then ORDUP uses that account for ManageBac.</p>
-      ${isConnected(state) ? "" : googleButton(Boolean(draft.busy || state.ui.syncing))}
+      <p class="muted">${draft.googleEmail ? `Signed in as ${esc(draft.googleEmail)}.` : "Your school Google account is saved with ORDUP."}</p>
       <label class="field">ManageBac address<input data-field="schoolHost" value="${esc(draft.schoolHost || "")}" placeholder="yourschool.managebac.com" /></label>
       <h3>Privacy</h3>
       <p class="muted">ORDUP stores this plan in this browser only. The assistant reads your timetable to answer and to propose changes. You can export or delete the plan.</p>
@@ -1102,6 +1178,43 @@ function settingsSheet(state, nowMin) {
       <label class="field">Search<input data-field="fontQuery" placeholder="Search ${GOOGLE_FONTS.length.toLocaleString()} fonts" /></label>
       <div class="font-list" data-field="fontPick" role="listbox" aria-label="Google fonts"></div>
       <button class="btn primary" type="button" data-action="use-font">Use this font</button>
+      ${feedbackPanel(state)}
+    </div>
+  `;
+}
+
+function feedbackPanel(state) {
+  const form = state.ui.feedbackForm || { rating: 0, description: "", photo: "" };
+  const items = state.ui.feedback || [];
+  const stars = [1, 2, 3, 4, 5].map((rating) => (
+    `<button class="star ${rating <= Number(form.rating) ? "on" : ""}" type="button" data-action="set-feedback-star" data-rating="${rating}" aria-label="${rating} ${rating === 1 ? "star" : "stars"}">★</button>`
+  )).join("");
+  const cards = items.map((item) => {
+    const when = String(item.at || "").replace("T", " ").slice(0, 16);
+    return `
+      <article class="feedback-card">
+        <strong aria-label="${Number(item.rating) || 0} stars">${"★".repeat(Math.min(5, Math.max(0, Number(item.rating) || 0)))}${"☆".repeat(Math.max(0, 5 - Number(item.rating) || 0))}</strong>
+        <span>${esc(item.name || "Student")}${when ? ` · ${esc(when)}` : ""}</span>
+        <p>${esc(item.description || "")}</p>
+        ${item.photo ? `<img class="feedback-photo" src="/api/feedback/photo?id=${esc(item.id)}" alt="" />` : ""}
+      </article>
+    `;
+  }).join("");
+  return `
+    <div class="feedback-split">
+      <section>
+        <h3>Give feedback</h3>
+        <div class="star-row" role="group" aria-label="Rating out of 5 stars">${stars}</div>
+        <label class="field">Description<textarea data-field="feedbackDescription" rows="4" placeholder="What should ORDUP change?">${esc(form.description || "")}</textarea></label>
+        <label class="btn ghost file-btn">Add a photo<input data-field="feedbackPhoto" type="file" accept="image/*" hidden /></label>
+        ${form.photo ? `<img class="feedback-preview" src="${esc(form.photo)}" alt="" />` : ""}
+        ${state.ui.feedbackError ? `<p class="error">${esc(state.ui.feedbackError)}</p>` : ""}
+        <button class="btn primary" type="button" data-action="save-feedback" ${state.ui.feedbackBusy ? "disabled" : ""}>${state.ui.feedbackBusy ? "Saving…" : "Save"}</button>
+      </section>
+      <section>
+        <h3>Other feedback</h3>
+        ${cards || `<div class="empty">${state.ui.feedbackBusy ? "Loading feedback…" : "No feedback yet."}</div>`}
+      </section>
     </div>
   `;
 }
@@ -1114,6 +1227,19 @@ function notesSheet(state, today, nowMin) {
       ${items.length ? items.map((item) => `<article class="note-card"><strong>${esc(item.title)}</strong><p>${esc(item.body)}</p><button class="btn ghost" type="button" data-action="dismiss-note" data-id="${esc(item.id)}">Dismiss</button></article>`).join("") : `<div class="empty">You’re clear. ORDUP pings when a class ends, and for upcoming classes, planned work, deadlines, conflicts, and exams.</div>`}
     </div>
   `;
+}
+
+function managebacStep(draft) {
+  const typed = String(draft.schoolHost || "").trim();
+  const ready = schoolMatchesEmail(draft.googleEmail, typed);
+  const message = ready
+    ? "The subdomain matches this Google account."
+    : typed
+      ? "This doesn’t match the Google account you signed in with."
+      : "";
+  return `<p class="muted">This is a double-checking step.</p>
+     <label class="field">ManageBac address<input data-field="schoolHost" value="${esc(draft.schoolHost || "")}" placeholder="yourschool.managebac.com" /></label>
+     <p class="${ready ? "muted" : "error"}" data-school-check ${message ? "" : "hidden"}>${esc(message)}</p>`;
 }
 
 function onboard(state, today) {
@@ -1135,7 +1261,7 @@ function onboard(state, today) {
     `<p>These protect sleep, school, and dinner when ORDUP looks for study time.</p>
      <div class="split"><label class="field">Wake<input data-field="wake" type="time" value="${esc(draft.wake || "07:00")}" /></label><label class="field">Bed<input data-field="bed" type="time" value="${esc(draft.bed || "22:00")}" /></label></div>
      <div class="split"><label class="field">School starts<input data-field="schoolStart" type="time" value="${esc(draft.schoolStart || "08:30")}" /></label><label class="field">School ends<input data-field="schoolEnd" type="time" value="${esc(draft.schoolEnd || "15:15")}" /></label></div>
-     <label class="field">Dinner<input data-field="dinner" type="time" value="${esc(draft.dinner || "19:00")}" /></label>`,
+     <div class="split"><label class="field">Dinner<input data-field="dinner" type="time" value="${esc(draft.dinner || "19:00")}" /></label><label class="field">Ends<input data-field="dinnerEnd" type="time" value="${esc(draft.dinnerEnd || dinnerPlus(draft.dinner || "19:00"))}" /></label></div>`,
     `<p>Do you like doing homework immediately after school?</p>
      <div class="stack">
        <button class="chip ${draft.homeworkTiming === "yes" ? "on" : ""}" type="button" data-action="set-field" data-field="homeworkTiming" data-value="yes">Yes</button>
@@ -1145,9 +1271,7 @@ function onboard(state, today) {
      ${draft.homeworkTiming === "break" ? `<p class="field-label">How much break time?</p><div class="chip-row">${[15, 30, 45, 60].map((mins) => `<button class="chip ${Number(draft.breakMinutes) === mins ? "on" : ""}" type="button" data-action="set-field" data-field="breakMinutes" data-value="${mins}">${mins} minutes</button>`).join("")}</div>` : ""}
      <div class="split"><label class="field">Preferred study from<input data-field="preferredStart" type="time" value="${esc(draft.preferredStart || "16:00")}" /></label><label class="field">Until<input data-field="preferredEnd" type="time" value="${esc(draft.preferredEnd || "18:30")}" /></label></div>
      <button class="chip ${draft.weekendStudy !== false ? "on" : ""}" type="button" data-action="toggle-draft" data-field="weekendStudy">Weekend study is ok</button>`,
-    `<p class="muted">Enter the ManageBac address for your school. ORDUP checks that it matches the Google account you just used, then opens ManageBac with that account and loads your tasks and the latest year and class messages.</p>
-     <label class="field">ManageBac address<input data-field="schoolHost" value="${esc(draft.schoolHost || "")}" placeholder="yourschool.managebac.com" /></label>
-     ${draft.status ? `<p class="muted">${esc(draft.status)}</p>` : ""}`,
+    managebacStep(draft),
   ];
   const titles = ["", "Login with Google", "Your normal day", "How you like to study", "Your school’s ManageBac"];
   return `
@@ -1158,8 +1282,7 @@ function onboard(state, today) {
       ${draft.error ? `<p class="error">${esc(draft.error)}</p>` : ""}
       ${step === 1 ? "" : `<div class="choice-row">
         <button class="btn ghost" type="button" data-action="onboard-go" data-step="${step - 1}" ${draft.busy ? "disabled" : ""}>Back</button>
-        ${step === 4 ? `<button class="btn ghost" type="button" data-action="onboard-skip" ${draft.busy ? "disabled" : ""}>Skip for now</button>` : ""}
-        <button class="btn primary" type="button" data-action="onboard-next" ${draft.busy ? "disabled" : ""}>${step === 4 && draft.busy ? "Opening ManageBac…" : "Continue"}</button>
+        <button class="btn primary" type="button" data-action="onboard-next" ${(draft.busy || (step === 4 && !schoolMatchesEmail(draft.googleEmail, draft.schoolHost))) ? "disabled" : ""}>Continue</button>
       </div>`}
     </section>
   `;
@@ -1172,7 +1295,7 @@ function hasGoogleAccount(state) {
 function googleButton(busy) {
   const label = busy ? "Waiting for Google…" : "Login with Google";
   const icon = `<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 12 24 12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 16.3 4 9.6 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 10-2 13.6-5.2l-6.3-5.3C29.2 35.1 26.7 36 24 36c-5.3 0-9.7-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-1.1 3.2-3.5 5.7-6.6 7.1l6.3 5.3C37.4 38.4 44 34 44 24c0-1.2-.1-2.3-.4-3.5z"/></svg>`;
-  return `<a class="google-btn" href="/google/start" target="_blank" rel="opener">${icon}<span>${label}</span></a>`;
+  return `<button class="google-btn" type="button" data-action="google-login" ${busy ? "disabled" : ""}>${icon}<span>${label}</span></button>`;
 }
 
 function toast(state) {

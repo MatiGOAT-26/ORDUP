@@ -1,6 +1,6 @@
 import { prepareModel, respond, respondChoice } from "./ai.js";
 import { blockLength, choreRepeatLabel, choreStep, classEndNotices, estimateMinutes, guessChoreMinutes, nextChoreDate, observedWork, pickRecommendations, recommend, repackSchedule, retuneFuture, shiftStaleSessions, subjectById, taskById } from "./engine.js";
-import { accountFromText, apiHostFor, beginSignIn, isConnected, normalizeSchool, profileFromGoogleName, schoolMatchesEmail, syncManageBac } from "./managebac.js";
+import { apiHostFor, beginSignIn, isConnected, normalizeSchool, profileFromGoogleName, schoolHostFromEmail, schoolMatchesEmail, syncManageBac } from "./managebac.js";
 import { blankManagebac } from "./model.js";
 import { liveCountdown, render } from "./render.js";
 import { appearanceOf, applyAppearance, DEFAULT_APPEARANCE, fillFontList, GOOGLE_FONTS } from "./theme.js";
@@ -31,7 +31,6 @@ import {
 
 const app = document.querySelector("#app");
 initState();
-finishSupabaseLogin();
 {
   const saved = getState();
   if (!saved.user.onboarded && !saved.ui.draft) {
@@ -39,6 +38,8 @@ finishSupabaseLogin();
     saved.ui.draft.step = 1;
   }
 }
+accountFromLocation();
+finishSupabaseLogin();
 subscribe(paint);
 paint();
 
@@ -144,8 +145,68 @@ const actions = {
     commit();
   },
   "open-settings"() {
-    getState().ui.sheet = { type: "settings" };
+    const state = getState();
+    state.ui.sheet = { type: "settings" };
+    state.ui.feedbackForm = state.ui.feedbackForm || { rating: 0, description: "", photo: "" };
+    state.ui.feedbackError = "";
     commit();
+    loadFeedback();
+  },
+  "set-feedback-star"(el) {
+    const rating = Number(el.dataset.rating);
+    if (rating < 1 || rating > 5) return;
+    const form = feedbackForm();
+    form.rating = rating;
+    getState().ui.feedbackError = "";
+    commit();
+  },
+  async "save-feedback"() {
+    const state = getState();
+    const form = feedbackForm();
+    if (state.ui.feedbackBusy) return;
+    if (!form.rating) {
+      state.ui.feedbackError = "Choose a rating from 1 to 5 stars.";
+      commit();
+      return;
+    }
+    if (!String(form.description || "").trim()) {
+      state.ui.feedbackError = "Add a description.";
+      commit();
+      return;
+    }
+    state.ui.feedbackBusy = true;
+    state.ui.feedbackError = "";
+    commit();
+    try {
+      const response = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rating: form.rating,
+          description: form.description.trim(),
+          photo: form.photo || "",
+          name: getState().user.name || "Student",
+        }),
+      });
+      const data = await response.json();
+      const current = getState();
+      current.ui.feedbackBusy = false;
+      if (!response.ok) {
+        current.ui.feedbackError = data.error || "Feedback didn’t save.";
+        commit();
+        return;
+      }
+      current.ui.feedback = data.items || [];
+      current.ui.feedbackForm = { rating: 0, description: "", photo: "" };
+      current.ui.toast = { text: "Feedback saved", changeId: null };
+      rememberToast(current.ui.toast);
+      commit();
+    } catch {
+      const current = getState();
+      current.ui.feedbackBusy = false;
+      current.ui.feedbackError = "Feedback didn’t save.";
+      commit();
+    }
   },
   "set-appearance-mode"(el) {
     const mode = el.dataset.mode;
@@ -293,7 +354,36 @@ const actions = {
     commit();
   },
   "open-item"(el) {
-    getState().ui.sheet = { type: "detail", kind: el.dataset.kind, id: el.dataset.id, date: el.dataset.date };
+    const state = getState();
+    state.ui.sheet = { type: "detail", kind: el.dataset.kind, id: el.dataset.id, date: el.dataset.date };
+    if (el.dataset.id === "dinner") {
+      const start = state.user.routine?.dinner || "19:00";
+      const end = state.user.routine?.dinnerEnd;
+      state.ui.draft = {
+        dinner: start,
+        dinnerEnd: end && toMin(end) > toMin(start) ? end : shiftMinutes(start, 30),
+        dinnerEdit: true,
+      };
+    }
+    commit();
+  },
+  "save-dinner"() {
+    syncFields();
+    const state = getState();
+    const draft = state.ui.draft || {};
+    const start = draft.dinner || state.user.routine?.dinner || "19:00";
+    const end = draft.dinnerEnd || shiftMinutes(start, 30);
+    if (toMin(end) <= toMin(start)) {
+      state.ui.draft = { ...draft, dinner: start, dinnerEnd: end, dinnerEdit: true, error: "Dinner has to end after it starts." };
+      commit();
+      return;
+    }
+    state.user.routine.dinner = start;
+    state.user.routine.dinnerEnd = end;
+    state.ui.sheet = null;
+    state.ui.draft = null;
+    state.ui.toast = { text: "Dinner updated", changeId: null };
+    rememberToast(state.ui.toast);
     commit();
   },
   "schedule-task"(el) {
@@ -1051,7 +1141,28 @@ const actions = {
     }
     runSync(true);
   },
-  "google-login"() {},
+  async "google-login"() {
+    const state = getState();
+    const draft = state.ui.draft || onboardDraft(state);
+    state.ui.draft = draft;
+    draft.step = 1;
+    draft.busy = true;
+    draft.error = "";
+    commit();
+    try {
+      const response = await fetch("/api/supabase/config");
+      if (!response.ok) throw new Error("Supabase sign-in isn’t ready.");
+      location.assign("/google/start");
+    } catch (error) {
+      const current = getState();
+      if (current.ui.draft) {
+        current.ui.draft.step = 1;
+        current.ui.draft.busy = false;
+        current.ui.draft.error = error?.message || "Supabase sign-in isn’t ready.";
+      }
+      commit();
+    }
+  },
   "onboard-next"() {
     syncFields();
     const state = getState();
@@ -1077,11 +1188,9 @@ const actions = {
       return;
     }
     applyOnboardProfile(state, draft);
-    draft.busy = true;
-    draft.status = "Opening ManageBac with your Google account…";
     draft.error = "";
-    commit();
-    signInThenSync(true);
+    draft.status = "";
+    finishOnboard("The school matches your Google account.");
   },
   "onboard-skip"() {
     syncFields();
@@ -1133,23 +1242,8 @@ async function finishSupabaseLogin() {
       error: error?.message || "Google didn’t finish signing in.",
     }));
   }
-  const host = schoolHostFromStorage();
-  if (window.opener && host && email) {
-    location.replace(`https://${host}/login`);
-    return;
-  }
   history.replaceState(null, "", clean || "/");
   takeGoogleAccount();
-  if (host && email) window.open(`https://${host}/login`, "ordup-managebac");
-}
-
-function schoolHostFromStorage() {
-  try {
-    const saved = JSON.parse(localStorage.getItem("ordup.v1") || "{}");
-    return normalizeSchool(saved.managebac?.schoolHost);
-  } catch {
-    return "";
-  }
 }
 
 function adoptGoogleAccount(account) {
@@ -1158,6 +1252,7 @@ function adoptGoogleAccount(account) {
   current.ui.syncing = false;
   if (!profile.name) {
     if (current.ui.draft) {
+      current.ui.draft.step = current.user.onboarded ? current.ui.draft.step : 1;
       current.ui.draft.busy = false;
       current.ui.draft.error = account?.error || "Google didn’t send the name on that account.";
     }
@@ -1166,23 +1261,40 @@ function adoptGoogleAccount(account) {
   }
   current.user.name = profile.name;
   if (profile.grade) current.user.grade = profile.grade;
-  if (account.email) current.managebac = { ...(current.managebac || {}), email: account.email };
+  const host = schoolHostFromEmail(account.email) || normalizeSchool(current.managebac?.schoolHost);
+  if (account.email || host) {
+    current.managebac = { ...(current.managebac || {}), ...(account.email ? { email: account.email } : {}), ...(host ? { schoolHost: host } : {}) };
+  }
+  if (host && !current.user.school) current.user.school = host.split(".")[0].toUpperCase();
   if (current.ui.draft) {
     current.ui.draft.name = profile.name;
     if (profile.grade) current.ui.draft.grade = profile.grade;
     if (account.email) current.ui.draft.googleEmail = account.email;
+    if (host && current.user.onboarded) current.ui.draft.schoolHost = host;
+    if (!current.ui.draft.school && current.user.school) current.ui.draft.school = current.user.school;
     current.ui.draft.busy = false;
     current.ui.draft.error = "";
     current.ui.draft.status = "";
     if (!current.user.onboarded) current.ui.draft.step = 2;
   }
   commit();
-  const host = normalizeSchool(current.managebac?.schoolHost);
   if (!current.user.onboarded || !host || !validEmail(account.email)) return;
   const started = Number(localStorage.getItem("ordup.sync.started") || 0);
   if (Date.now() - started < 20000) return;
   localStorage.setItem("ordup.sync.started", String(Date.now()));
   signInThenSync(false);
+}
+
+function accountFromLocation() {
+  const params = new URLSearchParams(location.search);
+  const name = params.get("googleName") || "";
+  const email = params.get("googleEmail") || "";
+  const error = params.get("googleError") || "";
+  if (!name && !email && !error) return;
+  const clean = new URL(location.href);
+  ["googleName", "googleEmail", "googleError"].forEach((key) => clean.searchParams.delete(key));
+  history.replaceState(null, "", `${clean.pathname}${clean.search}${location.hash || ""}`);
+  adoptGoogleAccount({ name, email, error });
 }
 
 function takeGoogleAccount() {
@@ -1196,40 +1308,106 @@ function takeGoogleAccount() {
   }
 }
 
-function watchGoogleTab(tab) {
-  if (!tab) return;
-  const started = Date.now();
-  const timer = setInterval(() => {
-    if (tab.closed || Date.now() - started > 4 * 60 * 1000) {
-      clearInterval(timer);
-      return;
-    }
-    let text = "";
-    try {
-      text = tab.document?.body?.innerText || "";
-    } catch {
-      return;
-    }
-    const account = accountFromText(text);
-    if (!account.name) return;
-    clearInterval(timer);
-    adoptGoogleAccount(account);
-    try { tab.close(); } catch { /* the sign-in tab can stay open */ }
-    window.focus();
-  }, 700);
+function feedbackForm() {
+  const state = getState();
+  state.ui.feedbackForm = state.ui.feedbackForm || { rating: 0, description: "", photo: "" };
+  return state.ui.feedbackForm;
 }
 
-window.addEventListener("message", (event) => {
-  if (event.origin !== location.origin) return;
-  if (event.data?.type !== "ordup-google-tab") return;
-  watchGoogleTab(event.source);
-});
+function readFeedbackPhoto(file) {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith("image/")) {
+      reject(new Error("photo"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("photo"));
+    reader.onload = () => {
+      const image = new Image();
+      image.onload = () => {
+        const scale = Math.min(1, 720 / Math.max(image.width, image.height, 1));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.7));
+      };
+      image.onerror = () => reject(new Error("photo"));
+      image.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function loadFeedback() {
+  try {
+    const response = await fetch("/api/feedback");
+    const data = await response.json();
+    const state = getState();
+    if (state.ui.sheet?.type !== "settings") return;
+    state.ui.feedback = data.items || [];
+    commit();
+  } catch {
+    const state = getState();
+    if (state.ui.sheet?.type === "settings") {
+      state.ui.feedbackError = "Feedback didn’t load.";
+      commit();
+    }
+  }
+}
+
+function refreshSchoolCheck() {
+  const draft = getState().ui.draft;
+  const note = app.querySelector("[data-school-check]");
+  const button = app.querySelector("[data-action='onboard-next']");
+  if (!draft || draft.step !== 4 || !note || !button) return;
+  const ready = schoolMatchesEmail(draft.googleEmail, draft.schoolHost);
+  const typed = String(draft.schoolHost || "").trim();
+  button.disabled = !ready;
+  if (ready) {
+    note.hidden = false;
+    note.className = "muted";
+    note.textContent = "The subdomain matches this Google account.";
+    return;
+  }
+  if (!typed) {
+    note.hidden = true;
+    note.textContent = "";
+    return;
+  }
+  note.hidden = false;
+  note.className = "error";
+  note.textContent = "This doesn’t match the Google account you signed in with.";
+}
 
 function paint() {
   const state = getState();
   applyAppearance(state.user, nowParts().min);
   app.innerHTML = render(state);
   document.body.classList.toggle("sheet-open", Boolean(state.ui.sheet) || !state.user.onboarded);
+  const feedbackText = app.querySelector("[data-field='feedbackDescription']");
+  feedbackText?.addEventListener("input", () => {
+    feedbackForm().description = feedbackText.value;
+  });
+  const feedbackPhoto = app.querySelector("[data-field='feedbackPhoto']");
+  feedbackPhoto?.addEventListener("change", () => {
+    const file = feedbackPhoto.files?.[0];
+    if (!file) return;
+    readFeedbackPhoto(file).then((photo) => {
+      feedbackForm().photo = photo;
+      getState().ui.feedbackError = "";
+      commit();
+    }).catch(() => {
+      const state = getState();
+      state.ui.feedbackError = "That photo couldn’t be read.";
+      commit();
+    });
+  });
+  app.querySelectorAll(".announce-photo").forEach((image) => {
+    image.addEventListener("error", () => {
+      image.hidden = true;
+    });
+  });
   app.querySelectorAll("[data-field]").forEach((input) => {
     const write = () => {
       if (input.dataset.field === "aiInput") {
@@ -1237,6 +1415,7 @@ function paint() {
         return;
       }
       if (state.ui.draft) state.ui.draft[input.dataset.field] = input.value;
+      if (input.dataset.field === "schoolHost") refreshSchoolCheck();
     };
     input.addEventListener("input", write);
     input.addEventListener("change", write);
@@ -1564,7 +1743,7 @@ function onboardDraft(state) {
     breakMinutes: state.user.preferences.breakMinutes || 30,
     weekendStudy: true,
     googleEmail: state.managebac?.email || "",
-    schoolHost: state.managebac?.schoolHost || "",
+    schoolHost: "",
     apiHost: state.managebac?.apiHost || "api.managebac.com",
     busy: false,
     error: "",
@@ -1618,11 +1797,7 @@ function applyManagebacDraft(state, draft) {
   const schoolHost = normalizeSchool(draft.schoolHost);
   if (!schoolHost) return "Add your school’s ManageBac address, like yourschool.managebac.com.";
   if (!schoolMatchesEmail(email, schoolHost)) {
-    const domain = email.split("@")[1] || "";
-    if (domain === "gmail.com" || domain === "googlemail.com" || domain === "outlook.com" || domain === "hotmail.com" || domain === "yahoo.com" || domain === "icloud.com") {
-      return "Login with the Google account your school gave you. A personal email can’t be matched to a ManageBac school.";
-    }
-    return `${schoolHost} doesn’t match ${email}. Use the ManageBac address for that same school.`;
+    return "This doesn’t match the Google account you signed in with.";
   }
   const previous = state.managebac || blankManagebac();
   state.managebac = {

@@ -7,7 +7,8 @@ import socket
 import struct
 import subprocess
 import time
-from base64 import b64encode
+import threading
+from base64 import b64decode, b64encode
 from datetime import datetime
 from urllib.parse import urljoin, urlparse
 from urllib.request import urlopen
@@ -24,16 +25,11 @@ STATUSES = {
     "pending", "submitted", "late", "missing", "overdue", "not submitted",
     "not assessed yet", "complete", "completed", "returned", "excused",
 }
-GOOGLE_LOGIN = (
-    "https://accounts.google.com/ServiceLogin"
-    "?continue=https%3A%2F%2Fmyaccount.google.com%2Fpersonal-info"
-    "&hl=en&flowName=GlifWebSignIn&flowEntry=ServiceLogin"
-)
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
-_google_announced = False
 _login_email = ""
 _google_clicked = False
 _hinted = False
+_photo_lock = threading.Lock()
 
 
 def school_host(value):
@@ -44,85 +40,6 @@ def school_host(value):
     if host.endswith(".managebac.com") or host.endswith(".managebac.us") or host.endswith(".managebac.cn"):
         return host
     return ""
-
-
-def start_google_login():
-    global _google_announced
-    _google_announced = False
-    if not os.path.exists(CHROME):
-        return {"error": "Google Chrome is needed to sign in."}
-    launch("accounts.google.com", visible=True, start_url=GOOGLE_LOGIN)
-    if not google_page():
-        open_page(GOOGLE_LOGIN)
-    return {"state": "waiting"}
-
-
-def google_status():
-    global _google_announced
-    if not debugger_up():
-        return {"state": "waiting"}
-    page = google_page()
-    if not page:
-        return {"state": "waiting"}
-    parsed = urlparse(page.get("url") or "")
-    host = (parsed.hostname or "").lower()
-    path = parsed.path.lower()
-    if host != "myaccount.google.com" or any(part in path for part in ("signin", "identifier", "challenge")):
-        return {"state": "waiting"}
-    email, name = read_google_profile(page)
-    if not email:
-        return {"state": "waiting"}
-    if not _google_announced:
-        _google_announced = True
-        subprocess.Popen(
-            ["osascript", "-e", 'tell application "Cursor" to activate'],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    return {"state": "ready", "email": email, "name": name}
-
-
-def google_page():
-    try:
-        found = pages()
-    except Exception:
-        return None
-    account = None
-    other = None
-    for page in found:
-        host = (urlparse(page.get("url") or "").hostname or "").lower()
-        if host == "myaccount.google.com":
-            account = page
-        elif host == "accounts.google.com":
-            other = page
-    return account or other
-
-
-def read_google_profile(page):
-    try:
-        result = call_page(page["webSocketDebuggerUrl"], "Runtime.evaluate", {
-            "expression": "document.body ? document.body.innerText.slice(0, 8000) : ''",
-            "returnByValue": True,
-        })
-    except Exception:
-        return "", ""
-    text = result.get("result", {}).get("value") or ""
-    email = ""
-    for found in EMAIL_RE.findall(text):
-        lowered = found.lower()
-        if lowered.endswith("@google.com") or lowered.startswith("noreply") or lowered.startswith("no-reply"):
-            continue
-        email = lowered
-        break
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    name = ""
-    for index, line in enumerate(lines):
-        if line.lower() == "name" and index + 1 < len(lines):
-            candidate = lines[index + 1].strip()
-            if candidate and "@" not in candidate and candidate.lower() not in {"email", "profile picture"}:
-                name = candidate
-                break
-    return email, name
 
 
 def start_login(host, email=""):
@@ -423,15 +340,8 @@ def fetch_announcements(host):
             return {"loggedOut": True, "error": "Sign in to ManageBac with Google again."}
         if board.get("error"):
             continue
-        focused = announcement_focus(host, board)
-        if focused:
-            narrowed = read_board(host, focused)
-            if not narrowed.get("error") and not narrowed.get("loggedOut") and narrowed.get("posts"):
-                board = narrowed
         posts = [item for item in (board.get("posts") or []) if item.get("id")]
-        labelled = [item for item in posts if "announcement" in str(item.get("badge") or "").lower() or item.get("announcement")]
-        chosen = labelled or posts
-        for item in chosen:
+        for item in posts:
             if item["id"] in seen_year:
                 continue
             seen_year.add(item["id"])
@@ -453,7 +363,7 @@ def fetch_announcements(host):
             return {"loggedOut": True, "error": "Sign in to ManageBac with Google again."}
         if board.get("error"):
             continue
-        name = class_name or board.get("heading") or "Class"
+        name = class_label(class_name or board.get("heading") or "Class")
         message_url = class_message_url(host, class_url, board.get("links") or [])
         if message_url and urlparse(message_url).path.rstrip("/") != urlparse(class_url).path.rstrip("/"):
             board = read_board(host, message_url)
@@ -466,7 +376,7 @@ def fetch_announcements(host):
                 continue
             seen_class.add(item["id"])
             class_posts.append(clean_post(item, "class", name))
-    return {"year": newest_first(year_posts)[:40], "classes": newest_first(class_posts)[:80]}
+    return {"year": newest_first(year_posts), "classes": newest_first(class_posts)}
 
 
 def year_board_urls(host, links):
@@ -482,16 +392,16 @@ def year_board_urls(host, links):
             found.append(href.split("?", 1)[0])
         if re.fullmatch(r"/student/(ib|myp|pyp|cp|c1)", path) or re.fullmatch(r"/student/groups/\d+", path) or re.fullmatch(r"/student/year[-_]groups/\d+", path):
             roots.append(href.split("?", 1)[0])
-        if text in {"year group", "year groups", "discussions", "announcements"} and "/student/" in path and "/classes/" not in path:
-            if path.endswith("/discussions"):
+        if text in {"year group", "year groups", "discussions", "announcements", "messages"} and "/student/" in path and "/classes/" not in path:
+            if path.endswith("/discussions") or path.endswith("/messages"):
                 found.append(href.split("?", 1)[0])
             elif text.startswith("year"):
                 roots.append(href.split("?", 1)[0])
+    for programme in ("ib", "myp", "pyp"):
+        found.insert(0, f"https://{host}/student/{programme}/discussions")
     for root in roots:
-        found.append(root.rstrip("/") + "/discussions")
-    if not found:
-        for programme in ("pyp", "myp", "ib"):
-            found.append(f"https://{host}/student/{programme}/discussions")
+        if root.rstrip("/").endswith(("/ib", "/myp", "/pyp")):
+            found.append(root.rstrip("/") + "/discussions")
     unique = []
     for url in found:
         if url not in unique:
@@ -512,6 +422,10 @@ def class_message_targets(host, links):
         name = " ".join(str(link.get("text") or "").split())
         found.append((f"https://{host}{path}", name))
     return found
+
+
+def class_label(name):
+    return re.sub(r"^\s*\d{4}\s*[-–]\s*\d{2,4}\s*:\s*", "", " ".join(str(name or "").split())).strip()
 
 
 def class_message_url(host, class_url, links):
@@ -558,7 +472,7 @@ def clean_post(item, kind, class_name):
         compact = " ".join(line.split())
         if compact.lower() == title.lower():
             continue
-        if compact.lower() in {"announcement", "homework", "deadline", "message", "messages", "comment", "comments", "reply", "open discussion", "show more"}:
+        if compact.lower() in {"announcement", "in announcement", "pinned", "homework", "deadline", "message", "messages", "comment", "comments", "reply", "replies", "open discussion", "show more", "class messages", "create messages"}:
             continue
         if not when and DATE_HINT.search(compact) and len(compact) < 70:
             when = compact
@@ -572,10 +486,12 @@ def clean_post(item, kind, class_name):
         description = description[len(title):].strip(" \n:-")
     images = []
     for src in item.get("images") or []:
-        if isinstance(src, str) and src.startswith("data:image/") and ";base64," in src and len(src) < 90000:
-            images.append(src)
+        photo = attachment_url(src)
+        if photo and photo not in images:
+            images.append(photo)
         if len(images) == (2 if kind == "year" else 1):
             break
+    links = post_links(item.get("links"))
     stamp = str(item.get("stamp") or "").strip()
     return {
         "id": str(item.get("id")),
@@ -585,8 +501,111 @@ def clean_post(item, kind, class_name):
         "sortAt": message_time(stamp or when),
         "description": description[:2000],
         "images": images,
+        "links": links,
         "className": " ".join(str(class_name or "").split())[:80],
     }
+
+
+def attachment_url(value):
+    parsed = urlparse(str(value or "").strip())
+    host = (parsed.hostname or "").lower()
+    allowed = host == "managebac.com" or host.endswith(".managebac.com") or host.endswith(".managebac.us") or host.endswith(".managebac.cn")
+    if parsed.scheme != "https" or not allowed or not parsed.path.startswith("/attachments/"):
+        return ""
+    return parsed.geturl()[:900]
+
+
+def post_links(items):
+    found = []
+    seen = set()
+    for item in items or []:
+        href = str((item or {}).get("href") or "").strip()
+        parsed = urlparse(href)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in {"http", "https"} or not host or "managebac." in host:
+            continue
+        if href in seen:
+            continue
+        seen.add(href)
+        text = " ".join(str((item or {}).get("text") or "").split())
+        if not text or text.lower() in {"comment", "comments", "reply", "replies"}:
+            text = host[4:] if host.startswith("www.") else host
+        found.append({"href": href[:500], "text": text[:120]})
+        if len(found) == 4:
+            break
+    return found
+
+
+def fetch_attachment(url):
+    target = attachment_url(url)
+    if not target:
+        return None
+    with _photo_lock:
+        return _fetch_attachment(target)
+
+
+def _fetch_attachment(target):
+    host = (urlparse(target).hostname or "").lower()
+    if not debugger_up():
+        launch(host, visible=False)
+    version = json.loads(urlopen(f"http://127.0.0.1:{PORT}/json/version", timeout=2).read().decode("utf-8"))
+    created = call_page(version["webSocketDebuggerUrl"], "Target.createTarget", {"url": "about:blank"})
+    target_id = created.get("targetId")
+    page = None
+    for _ in range(20):
+        page = next((item for item in pages() if item.get("id") == target_id), None)
+        if page:
+            break
+        time.sleep(0.1)
+    if not page:
+        return None
+    client = SocketClient(page["webSocketDebuggerUrl"])
+    try:
+        client.request("Network.enable", {})
+        client.request("Page.navigate", {"url": target})
+        client.socket.settimeout(2)
+        deadline = time.time() + 12
+        request_id = ""
+        mime = "image/jpeg"
+        while time.time() < deadline:
+            try:
+                message = client.receive()
+            except (TimeoutError, socket.timeout):
+                if request_id:
+                    break
+                continue
+            params = message.get("params") or {}
+            if message.get("method") == "Network.responseReceived":
+                response = params.get("response") or {}
+                content_type = str(response.get("mimeType") or "").split(";", 1)[0].strip().lower()
+                if content_type.startswith("image/"):
+                    request_id = params.get("requestId") or ""
+                    mime = content_type
+            if message.get("method") == "Network.loadingFinished" and request_id and params.get("requestId") == request_id:
+                break
+        if not request_id:
+            return None
+        client.socket.settimeout(20)
+        body = client.request("Network.getResponseBody", {"requestId": request_id})
+        data = body.get("body") or ""
+        raw = b64decode(data) if body.get("base64Encoded") else data.encode("utf-8", "surrogateescape")
+        if not _image_bytes(raw):
+            return None
+        return raw, mime
+    except Exception:
+        return None
+    finally:
+        client.close()
+        try:
+            call_page(version["webSocketDebuggerUrl"], "Target.closeTarget", {"targetId": target_id})
+        except Exception:
+            pass
+
+
+def _image_bytes(raw):
+    if not raw or len(raw) >= 4_000_000:
+        return False
+    return raw.startswith((b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"RIFF")) or b"ftyp" in raw[:16]
 
 
 def newest_first(posts):
@@ -647,7 +666,7 @@ def person_name(value):
         return False
     if words[0].lower().rstrip(".") in {"mr", "mrs", "ms", "miss", "dr", "mx"}:
         words = words[1:]
-    return all(word[:1].isupper() and word.isalpha() for word in words)
+    return all(word[:1].isupper() and word.replace("-", "").replace("'", "").isalpha() for word in words)
 
 
 DATE_HINT = re.compile(
@@ -704,66 +723,60 @@ BOARD_EXPRESSION = r"""(async () => {
   })).filter((item) => item.href && item.text);
   const headingNode = document.querySelector("h1");
   const heading = clean(headingNode && headingNode.innerText);
-  const anchors = loggedOut ? [] : [...document.querySelectorAll("a[href]")].filter((node) => /\/(discussions|messages)\/\d+/.test(node.href));
+  for (let step = 0; step < 25; step += 1) {
+    const more = [...document.querySelectorAll("a, button")].find((node) => /^show more$/i.test(clean(node.innerText)));
+    if (!more) break;
+    const before = document.querySelectorAll(".discussion").length;
+    more.click();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    if (document.querySelectorAll(".discussion").length === before) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (document.querySelectorAll(".discussion").length === before) break;
+    }
+  }
+  const generic = /^(comment|comments|reply|replies|announcement|announcements|in announcement|pinned|message|messages|homework|deadline|show more|open discussion)$/i;
   const posts = [];
   const seen = new Set();
-  for (const link of anchors) {
-    const match = link.href.match(/\/(discussions|messages)\/(\d+)/);
+  const cards = loggedOut ? [] : [...document.querySelectorAll(".discussion")];
+  for (const card of cards) {
+    const idLinks = [...card.querySelectorAll("a[href]")].filter((node) => /\/(discussions|messages)\/\d+/.test(node.getAttribute("href") || ""));
+    const titleLink = idLinks.find((node) => {
+      const path = (node.getAttribute("href") || "").split("?")[0].split("#")[0];
+      const text = clean(node.innerText).replace(/\s+/g, " ");
+      return /\/(discussions|messages)\/\d+$/.test(path) && text.length >= 2 && text.length <= 180 && !generic.test(text);
+    });
+    const idLink = titleLink || idLinks[0];
+    const match = idLink && (idLink.getAttribute("href") || "").match(/\/(discussions|messages)\/(\d+)/);
     const id = match && match[2];
-    const title = clean(link.innerText).replace(/\s+/g, " ");
+    const title = titleLink ? clean(titleLink.innerText).replace(/\s+/g, " ") : "";
     if (!id || seen.has(id) || title.length < 2 || title.length > 180) continue;
     seen.add(id);
-    let card = link.parentElement;
-    for (let depth = 0; card && depth < 7; depth += 1) {
-      const size = clean(card.innerText).length;
-      if (size > title.length + 12 && size < 4500) break;
-      card = card.parentElement;
-    }
-    card = card || link.parentElement;
     const badge = [...card.querySelectorAll("span, em, strong, p")].map((node) => clean(node.innerText).replace(/\s+/g, " ")).find((text) => /^(announcement|homework|deadline|message)$/i.test(text)) || "";
     const timeNode = card.querySelector("time");
     const stamp = timeNode ? (timeNode.getAttribute("datetime") || "") : "";
     const when = timeNode ? clean(timeNode.innerText).replace(/\s+/g, " ") || stamp : "";
-    const images = [...card.querySelectorAll("img")].map((img) => img.currentSrc || img.src || "").filter((src) => /^https?:/i.test(src) && !/avatar|logo|icon|gravatar/i.test(src));
-    posts.push({ id, title, when, stamp, badge, announcement: /announcement/i.test(badge), blob: clean(card.innerText).slice(0, 2500), images: images.slice(0, 2), href: link.href });
+    const images = [...card.querySelectorAll("img")].map((img) => {
+      const listed = [img.currentSrc, img.src, img.getAttribute("data-src"), img.getAttribute("data-original")];
+      const set = img.getAttribute("srcset") || "";
+      set.split(",").forEach((part) => listed.push(part.trim().split(/\s+/)[0]));
+      return listed.find((src) => /^https?:/i.test(src || "") && /\/attachments\//.test(src)) || "";
+    }).filter(Boolean);
+    const seenLink = new Set();
+    const postLinks = [];
+    for (const node of card.querySelectorAll("a[href]")) {
+      const href = node.href || "";
+      if (!/^https?:\/\//i.test(href) || /managebac\./i.test(href) || seenLink.has(href)) continue;
+      seenLink.add(href);
+      postLinks.push({ href, text: clean(node.innerText).replace(/\s+/g, " ").slice(0, 120) });
+      if (postLinks.length === 4) break;
+    }
+    posts.push({ id, title, when, stamp, badge, announcement: /announcement/i.test(badge), blob: clean(card.innerText).slice(0, 2500), images: images.slice(0, 2), links: postLinks, href: (titleLink || idLink).href });
   }
   const bodyText = clean(document.body && document.body.innerText);
   const board = /\/(discussions|messages)(\/|$)/.test(location.pathname);
   const ready = loggedOut || (document.readyState === "complete" && (!board || posts.length > 0 || /discussion|message|announcement|not found/i.test(bodyText)));
   if (!ready || loggedOut) return { loggedOut, ready, links, heading, posts: [] };
-  let kept = 0;
-  for (const post of posts) {
-    const next = [];
-    for (const src of post.images) {
-      if (kept >= 8) break;
-      const data = await shrinkImage(src);
-      if (data) {
-        next.push(data);
-        kept += 1;
-      }
-    }
-    post.images = next;
-  }
   return { loggedOut, ready: true, links, heading, posts };
-
-  async function shrinkImage(src) {
-    try {
-      const response = await fetch(src, { credentials: "include" });
-      if (!response.ok) return "";
-      const blob = await response.blob();
-      if (!blob.type.startsWith("image/")) return "";
-      const bitmap = await createImageBitmap(blob);
-      const scale = Math.min(1, 420 / Math.max(bitmap.width, 1));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const data = canvas.toDataURL("image/jpeg", 0.55);
-      return data.length < 90000 ? data : "";
-    } catch (error) {
-      return "";
-    }
-  }
 })()"""
 
 

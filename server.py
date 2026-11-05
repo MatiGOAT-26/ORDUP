@@ -2,13 +2,11 @@
 """Local ORDUP server. Serves the app and forwards ManageBac reads."""
 
 import base64
-import hashlib
 import json
 import os
 import re
-import secrets
 import threading
-import time
+from datetime import datetime
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlencode, urlparse
@@ -18,24 +16,11 @@ import mb_browser
 
 HOST = "127.0.0.1"
 PORT = 8777
-GOOGLE_REDIRECT = f"http://{HOST}:{PORT}/google/callback"
-GOOGLE_DONE = f"http://{HOST}:{PORT}/google/done"
-GOOGLE_CHOOSER = "https://accounts.google.com/v3/signin/accountchooser?" + urlencode({
-    "continue": "https://accounts.google.com/ServiceLogin?" + urlencode({
-        "continue": "https://myaccount.google.com/personal-info",
-        "hl": "en",
-        "flowName": "GlifWebSignIn",
-        "flowEntry": "ServiceLogin",
-    }),
-    "hl": "en",
-    "flowName": "GlifWebSignIn",
-    "flowEntry": "AccountChooser",
-})
-GOOGLE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "google.local.json")
 SUPABASE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "supabase.local.json")
 MAPS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "maps.local.json")
-_oauth_lock = threading.Lock()
-_oauth_states = {}
+FEEDBACK_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "feedback")
+FEEDBACK_FILE = os.path.join(FEEDBACK_DIR, "index.json")
+_feedback_lock = threading.Lock()
 ALLOWED_HOSTS = {
     "api.managebac.com",
     "api.managebac.us",
@@ -51,12 +36,6 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path == "/google/callback":
-            self._google_callback(parse_qs(parsed.query))
-            return
-        if parsed.path == "/google/done":
-            self._google_done(parse_qs(parsed.query))
-            return
         if parsed.path == "/google/start":
             self._google_start()
             return
@@ -70,15 +49,24 @@ class Handler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/maps/photo":
             self._maps_photo(parse_qs(parsed.query))
             return
+        if parsed.path == "/api/managebac/photo":
+            self._managebac_photo(parse_qs(parsed.query))
+            return
+        if parsed.path == "/api/feedback":
+            self._json(200, {"items": feedback_items()})
+            return
+        if parsed.path == "/api/feedback/photo":
+            self._feedback_photo(parse_qs(parsed.query))
+            return
         super().do_GET()
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
-        if path not in {"/api/managebac", "/api/managebac/login", "/api/managebac/status", "/api/managebac/tasks", "/api/managebac/announcements", "/api/google/login", "/api/google/status", "/api/google/oauth/start", "/api/maps/search", "/api/maps/place", "/api/ai/status", "/api/ai/setup", "/api/chat"}:
+        if path not in {"/api/managebac", "/api/managebac/login", "/api/managebac/status", "/api/managebac/tasks", "/api/managebac/announcements", "/api/maps/search", "/api/maps/place", "/api/ai/status", "/api/ai/setup", "/api/chat", "/api/feedback"}:
             self.send_error(404)
             return
         length = int(self.headers.get("Content-Length", "0") or 0)
-        limit = 120000 if path == "/api/chat" else 20000
+        limit = 900000 if path == "/api/feedback" else 120000 if path == "/api/chat" else 20000
         if length > limit:
             self._json(413, {"error": "That request is too large."})
             return
@@ -87,13 +75,7 @@ class Handler(SimpleHTTPRequestHandler):
         except json.JSONDecodeError:
             self._json(400, {"error": "Invalid request."})
             return
-        if path == "/api/google/login":
-            status, payload = google_login()
-        elif path == "/api/google/oauth/start":
-            status, payload = google_oauth_start()
-        elif path == "/api/google/status":
-            status, payload = google_account_status()
-        elif path == "/api/managebac/login":
+        if path == "/api/managebac/login":
             status, payload = student_login(body)
         elif path == "/api/managebac/status":
             status, payload = student_status(body)
@@ -111,6 +93,8 @@ class Handler(SimpleHTTPRequestHandler):
             status, payload = ai_setup(body)
         elif path == "/api/chat":
             status, payload = ai_chat(body)
+        elif path == "/api/feedback":
+            status, payload = save_feedback(body)
         else:
             status, payload = forward(body)
         self._json(status, payload)
@@ -123,21 +107,38 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _google_callback(self, query):
-        status, page = google_oauth_callback(query)
-        self._html(status, page)
-
-    def _google_done(self, query):
-        self._html(200, google_done_page(query))
-
     def _google_start(self):
         config = supabase_config()
-        if config:
-            self._html(200, supabase_google_page(config))
+        if not config:
+            self.send_response(302)
+            self.send_header("Location", "/?googleError=" + quote("Supabase sign-in isn’t ready."))
+            self.end_headers()
             return
-        status, payload = google_oauth_start()
-        url = payload.get("url") if status == 200 and payload.get("url") else GOOGLE_CHOOSER
-        self._html(200, google_start_page(url))
+        self._html(200, supabase_google_page(config))
+
+    def _feedback_photo(self, query):
+        image = feedback_photo((query.get("id") or [""])[0])
+        if not image:
+            self.send_error(404)
+            return
+        body, content_type = image
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _managebac_photo(self, query):
+        image = cached_attachment((query.get("url") or [""])[0]) or mb_browser.fetch_attachment((query.get("url") or [""])[0])
+        if not image:
+            self.send_error(404)
+            return
+        body, content_type = image
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _maps_photo(self, query):
         status, payload, image = maps_photo((query.get("name") or [""])[0])
@@ -160,118 +161,95 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(raw)
 
 
-def google_oauth_config():
-    client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
-    client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
-    if os.path.exists(GOOGLE_FILE):
-        try:
-            with open(GOOGLE_FILE, encoding="utf-8") as handle:
-                data = json.load(handle)
-        except (OSError, json.JSONDecodeError):
-            data = {}
-        client_id = str(data.get("clientId") or client_id).strip()
-        client_secret = str(data.get("clientSecret") or client_secret).strip()
-    if not client_id:
+def feedback_items():
+    with _feedback_lock:
+        return _read_feedback()
+
+
+def feedback_photo(item_id):
+    if not re.fullmatch(r"[a-f0-9]{16}", str(item_id or "")):
         return None
-    return {"clientId": client_id, "clientSecret": client_secret}
+    path = os.path.join(FEEDBACK_DIR, f"{item_id}.jpg")
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as handle:
+        return handle.read(), "image/jpeg"
 
 
-def google_oauth_start():
-    config = google_oauth_config()
-    if not config:
-        return 400, {"error": "ORDUP doesn’t have its own Google sign-in app yet, so the account page can’t say ORDUP."}
-    verifier = secrets.token_urlsafe(64)
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-    state = secrets.token_urlsafe(32)
-    now = time.time()
-    with _oauth_lock:
-        expired = [key for key, item in _oauth_states.items() if now - item["at"] > 600]
-        for key in expired:
-            _oauth_states.pop(key, None)
-        _oauth_states[state] = {"verifier": verifier, "at": now}
-    query = urlencode({
-        "client_id": config["clientId"],
-        "redirect_uri": GOOGLE_REDIRECT,
-        "response_type": "code",
-        "scope": "openid email profile",
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-        "state": state,
-        "prompt": "login",
-        "access_type": "online",
-    })
-    return 200, {"url": f"https://accounts.google.com/o/oauth2/v2/auth?{query}"}
-
-
-def google_oauth_callback(query):
-    error = (query.get("error") or [""])[0]
-    if error:
-        return 400, google_result_page("", "", "Google didn’t finish sign-in.")
-    code = (query.get("code") or [""])[0]
-    state = (query.get("state") or [""])[0]
-    with _oauth_lock:
-        pending = _oauth_states.pop(state, None)
-    if not code or not pending:
-        return 400, google_result_page("", "", "That Google sign-in didn’t match this ORDUP window.")
-    config = google_oauth_config()
-    if not config:
-        return 400, google_result_page("", "", "ORDUP’s Google sign-in app is missing.")
-    form = {
-        "code": code,
-        "client_id": config["clientId"],
-        "redirect_uri": GOOGLE_REDIRECT,
-        "grant_type": "authorization_code",
-        "code_verifier": pending["verifier"],
+def save_feedback(body):
+    try:
+        rating = int(body.get("rating"))
+    except (TypeError, ValueError):
+        return 400, {"error": "Choose a rating from 1 to 5 stars."}
+    if rating < 1 or rating > 5:
+        return 400, {"error": "Choose a rating from 1 to 5 stars."}
+    description = " ".join(str(body.get("description") or "").split())
+    if not description:
+        return 400, {"error": "Add a description."}
+    if len(description) > 800:
+        return 400, {"error": "Keep the description under 800 characters."}
+    name = " ".join(str(body.get("name") or "Student").split())[:80] or "Student"
+    photo = body.get("photo") or ""
+    image = _feedback_image(photo) if photo else None
+    if photo and image is None:
+        return 400, {"error": "Use a photo file."}
+    item_id = os.urandom(8).hex()
+    record = {
+        "id": item_id,
+        "name": name,
+        "rating": rating,
+        "description": description[:800],
+        "photo": bool(image),
+        "at": datetime.now().astimezone().isoformat(timespec="minutes"),
     }
-    if config["clientSecret"]:
-        form["client_secret"] = config["clientSecret"]
-    request = Request(
-        "https://oauth2.googleapis.com/token",
-        data=urlencode(form).encode("utf-8"),
-        method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-    try:
-        with urlopen(request, timeout=20) as response:
-            token = json.loads(response.read().decode("utf-8"))
-    except Exception as failure:
-        return 502, google_result_page("", "", safe_error(failure) or "Google didn’t confirm that sign-in.")
-    payload = jwt_payload(token.get("id_token") or "")
-    name = str(payload.get("name") or "").strip()
-    if not name:
-        name = " ".join(part for part in [payload.get("given_name"), payload.get("family_name")] if part).strip()
-    email = str(payload.get("email") or "").strip()
-    if not name:
-        return 400, google_result_page("", "", "Google didn’t send the name on that account.")
-    return 200, google_result_page(name, email, "")
+    with _feedback_lock:
+        os.makedirs(FEEDBACK_DIR, exist_ok=True)
+        if image:
+            with open(os.path.join(FEEDBACK_DIR, f"{item_id}.jpg"), "wb") as handle:
+                handle.write(image)
+        items = _read_feedback()
+        items.insert(0, record)
+        with open(FEEDBACK_FILE, "w", encoding="utf-8") as handle:
+            json.dump(items[:200], handle)
+        return 200, {"items": items[:200]}
 
 
-def jwt_payload(token):
+def _read_feedback():
     try:
-        part = token.split(".")[1]
-        part += "=" * (-len(part) % 4)
-        return json.loads(base64.urlsafe_b64decode(part.encode("ascii")))
+        with open(FEEDBACK_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    items = []
+    for item in data:
+        if not isinstance(item, dict) or not re.fullmatch(r"[a-f0-9]{16}", str(item.get("id") or "")):
+            continue
+        items.append({
+            "id": item["id"],
+            "name": str(item.get("name") or "Student")[:80],
+            "rating": int(item.get("rating") or 0),
+            "description": str(item.get("description") or "")[:800],
+            "photo": bool(item.get("photo")),
+            "at": str(item.get("at") or ""),
+        })
+    return items
+
+
+def _feedback_image(value):
+    match = re.fullmatch(r"data:image/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)", str(value or "").strip())
+    if not match:
+        return None
+    try:
+        raw = base64.b64decode(match.group(1), validate=True)
     except Exception:
-        return {}
-
-
-def google_result_page(name, email, error):
-    account = json.dumps({"name": name, "email": email, "error": error}).replace("<", "\\u003c")
-    message = error or "Signed in. Returning to ORDUP…"
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>ORDUP</title></head>
-<body style="font-family: sans-serif; padding: 32px;">
-<p>{message.replace("<", "")}</p>
-<script id="ordup-account" type="application/json">{account}</script>
-<script>
-const account = JSON.parse(document.getElementById("ordup-account").textContent);
-if (!account.error) localStorage.setItem("ordup.google.pending", JSON.stringify(account));
-if (window.opener) window.opener.focus();
-window.close();
-setTimeout(() => location.replace("/"), 300);
-</script>
-</body></html>"""
+        return None
+    if not raw or len(raw) > 700000:
+        return None
+    if raw.startswith(b"\xff\xd8\xff"):
+        return raw
+    return None
 
 
 def supabase_config():
@@ -284,7 +262,7 @@ def supabase_config():
         except (OSError, json.JSONDecodeError):
             data = {}
         url = str(data.get("url") or url).strip().rstrip("/")
-        key = str(data.get("anonKey") or data.get("anon_key") or key).strip()
+        key = str(data.get("anonKey") or data.get("anon_key") or data.get("publishableKey") or data.get("publishable_key") or key).strip()
     if not url or not key:
         return None
     return {"url": url, "anonKey": key}
@@ -295,14 +273,11 @@ def supabase_google_page(config):
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head>
 <body>
-<p>Opening Google…</p>
+<p>Opening Supabase…</p>
 <script id="ordup-supabase" type="application/json">{payload}</script>
 <script type="module">
 import {{ createClient }} from "https://esm.sh/@supabase/supabase-js@2";
 const config = JSON.parse(document.getElementById("ordup-supabase").textContent);
-try {{
-  if (window.opener) window.opener.postMessage({{ type: "ordup-google-tab" }}, location.origin);
-}} catch (e) {{}}
 const supabase = createClient(config.url, config.anonKey, {{
   auth: {{ flowType: "pkce", detectSessionInUrl: false, persistSession: true }},
 }});
@@ -313,62 +288,9 @@ const {{ error }} = await supabase.auth.signInWithOAuth({{
     queryParams: {{ prompt: "login" }},
   }},
 }});
-if (error) document.body.textContent = error.message || "Google sign-in didn’t start.";
+if (error) location.replace("/?googleError=" + encodeURIComponent(error.message || "Google sign-in didn’t start."));
 </script>
 </body></html>"""
-
-
-def google_start_page(url):
-    target = json.dumps(url).replace("<", "\\u003c")
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head>
-<body>
-<script id="ordup-url" type="application/json">{target}</script>
-<script>
-const url = JSON.parse(document.getElementById("ordup-url").textContent);
-try {{
-  if (window.opener) window.opener.postMessage({{ type: "ordup-google-tab" }}, location.origin);
-}} catch (e) {{}}
-setTimeout(() => location.replace(url), 0);
-</script>
-</body></html>"""
-
-
-def google_done_page(query):
-    name = (query.get("name") or [""])[0].strip()
-    email = (query.get("email") or [""])[0].strip()
-    account = json.dumps({"name": name, "email": email, "error": ""}).replace("<", "\\u003c")
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>ORDUP</title></head>
-<body style="font-family: sans-serif; padding: 32px;">
-<p>Signed in. Returning to ORDUP…</p>
-<script id="ordup-account" type="application/json">{account}</script>
-<script>
-const account = JSON.parse(document.getElementById("ordup-account").textContent);
-if (account.name) localStorage.setItem("ordup.google.pending", JSON.stringify(account));
-else localStorage.setItem("ordup.google.back", "1");
-if (window.opener) window.opener.focus();
-window.close();
-setTimeout(() => location.replace("/"), 300);
-</script>
-</body></html>"""
-
-
-def google_login():
-    try:
-        result = mb_browser.start_google_login()
-    except Exception as error:
-        return 502, {"error": str(error)[:240]}
-    if result.get("error"):
-        return 400, result
-    return 200, result
-
-
-def google_account_status():
-    try:
-        return 200, mb_browser.google_status()
-    except Exception:
-        return 200, {"state": "waiting"}
 
 
 def student_login(body):
@@ -386,6 +308,43 @@ def student_status(body):
         return 200, mb_browser.login_status(body.get("schoolHost"))
     except Exception:
         return 200, {"state": "waiting"}
+
+
+def cached_attachment(url):
+    target = str(url or "").strip()
+    if not target:
+        return None
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement-photos")
+    try:
+        with open(os.path.join(folder, "index.json"), encoding="utf-8") as handle:
+            mapping = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+    item = mapping.get(target)
+    if not isinstance(item, dict):
+        return None
+    name = str(item.get("file") or "")
+    if not re.fullmatch(r"[a-f0-9]{20}\.(?:jpg|png)", name):
+        return None
+    path = os.path.join(folder, name)
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as handle:
+        body = handle.read()
+    content_type = "image/png" if name.endswith(".png") else "image/jpeg"
+    return body, content_type
+
+
+def student_tasks(body):
+    try:
+        result = mb_browser.fetch_tasks(body.get("schoolHost"))
+    except Exception as error:
+        return 502, {"error": str(error)[:240]}
+    if result.get("loggedOut"):
+        return 401, result
+    if result.get("error"):
+        return 502, result
+    return 200, result
 
 
 def student_announcements(body):
