@@ -172,8 +172,8 @@ export async function beginGoogleSignIn() {
   throw new Error("Google sign-in is still waiting. Finish it on Google’s page, then try again.");
 }
 
-export async function beginSignIn(schoolHost) {
-  const start = await portal("/api/managebac/login", { schoolHost });
+export async function beginSignIn(schoolHost, email) {
+  const start = await portal("/api/managebac/login", { schoolHost, email: email || "" });
   if (start.error) throw new Error(start.error);
   const deadline = Date.now() + 4 * 60 * 1000;
   while (Date.now() < deadline) {
@@ -226,7 +226,32 @@ async function runSync(state) {
   link.signedIn = true;
   link.lastSync = new Date().toISOString();
   link.lastError = "";
+  try {
+    const board = await portal("/api/managebac/announcements", { schoolHost: link.schoolHost });
+    if (!board.error && !board.loggedOut) {
+      state.announcements = [
+        ...(board.year || []).map((item) => announcementFrom(item, "year")),
+        ...(board.classes || []).map((item) => announcementFrom(item, "class")),
+      ].filter((item) => item.title).sort((a, b) => (b.sortAt || 0) - (a.sortAt || 0));
+    }
+  } catch {
+    state.announcements ||= [];
+  }
   return { added, updated, scheduled };
+}
+
+function announcementFrom(item, kind) {
+  return {
+    id: `mb-${kind}-${item.id}`,
+    kind,
+    title: String(item.title || "").trim(),
+    teacher: String(item.teacher || "Teacher").trim() || "Teacher",
+    when: String(item.when || "").trim(),
+    sortAt: Number(item.sortAt) || 0,
+    description: String(item.description || "").trim(),
+    images: (Array.isArray(item.images) ? item.images : []).filter((src) => String(src).startsWith("data:image/") && String(src).includes(";base64,")).slice(0, 2),
+    className: String(item.className || "").trim(),
+  };
 }
 
 function isDone(status) {

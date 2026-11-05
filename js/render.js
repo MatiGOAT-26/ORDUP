@@ -56,7 +56,7 @@ export function render(state) {
   if (!state.user.onboarded) {
     return `<div class="onboard-screen">${onboard(state, today)}</div>`;
   }
-  const title = { today: "Today", schedule: "Schedule", tasks: "Tasks", chores: "Chores", calendar: "Calendar" }[state.ui.tab] || "Today";
+  const title = { today: "Today", schedule: "Schedule", tasks: "Tasks", announcements: "Announcements", chores: "Chores", calendar: "Calendar" }[state.ui.tab] || "Today";
   const notes = notifications(state, today, nowMin);
   return `
     <div class="shell ${state.ui.sheet ? "sheet-open" : ""}">
@@ -117,6 +117,7 @@ export function render(state) {
 function view(state, today, nowMin) {
   if (state.ui.tab === "schedule") return schedule(state, today, nowMin);
   if (state.ui.tab === "tasks") return tasks(state, today, nowMin);
+  if (state.ui.tab === "announcements") return announcements(state);
   if (state.ui.tab === "chores") return chores(state, today);
   if (state.ui.tab === "calendar") return calendar(state, today, nowMin);
   return todayView(state, today, nowMin);
@@ -209,7 +210,8 @@ function schedule(state, today, nowMin) {
       </div>
       <div class="choice-row">
         <button class="btn soft" type="button" data-action="open-schedule-calendar">Pick a day</button>
-        <button class="btn ghost" type="button" data-action="edit-class">Add class/events</button>
+        <button class="btn ghost" type="button" data-action="edit-class">Add class</button>
+        <button class="btn ghost" type="button" data-action="add-event">Add event</button>
       </div>
       ${items.length ? `<div class="plan-list">${items.map((item) => item.kind === "session" ? planCard(state, item, today) : scheduleCard(item, today)).join("")}</div>` : `<div class="empty">${empty}</div>`}
     </section>
@@ -274,7 +276,7 @@ function tasks(state, today, nowMin) {
       <div class="section-head">
         <h2>Homework and exams</h2>
         <div class="choice-row">
-          ${isConnected(state) ? `<button class="btn ghost" type="button" data-action="sync-managebac" ${state.ui.syncing ? "disabled" : ""}>${state.ui.syncing ? "Syncing…" : "Sync ManageBac"}</button>` : hasGoogleAccount(state) ? "" : googleButton(Boolean(state.ui.syncing || state.ui.draft?.busy))}
+          ${isConnected(state) ? `<button class="btn ghost" type="button" data-action="sync-managebac" ${state.ui.syncing ? "disabled" : ""}>${state.ui.syncing ? "Syncing…" : "Sync ManageBac"}</button>` : googleButton(Boolean(state.ui.syncing || state.ui.draft?.busy))}
           <button class="btn primary" type="button" data-action="add-task">Add homework</button>
         </div>
       </div>
@@ -303,6 +305,94 @@ function taskCard(state, task, today, nowMin) {
       <span>${esc(subject?.name || "")} · ${esc(cap(task.type))} · ${due}</span>
       <small>${when}${task.estimated} min · ${esc(cap(task.difficulty))}</small>
     </button>
+  `;
+}
+
+function announcements(state) {
+  const items = state.announcements || [];
+  const year = newestFirst(items.filter((item) => item.kind === "year"));
+  const classes = newestFirst(items.filter((item) => item.kind === "class"));
+  const waiting = state.ui.syncing ? "Loading from ManageBac…" : isConnected(state) ? "Nothing from ManageBac yet." : "Login with Google in the new tab. After Google checks the password, ORDUP opens ManageBac and loads these.";
+  return `
+    ${isConnected(state) ? "" : `<div class="section-head">${googleButton(Boolean(state.ui.syncing))}</div>`}
+    <section class="announce-grid">
+      <div>
+        <div class="section-head"><h2>Year announcements</h2></div>
+        ${year.length ? `<div class="stack">${year.map((item) => yearCard(item)).join("")}</div>` : `<div class="empty">${waiting}</div>`}
+      </div>
+      <div>
+        <div class="section-head"><h2>Class messages</h2></div>
+        ${classes.length ? `<div class="stack">${classes.map((item) => classCard(item)).join("")}</div>` : `<div class="empty">${waiting}</div>`}
+      </div>
+    </section>
+  `;
+}
+
+function newestFirst(items) {
+  return items
+    .map((item, index) => ({ item, index, rank: Number(item.sortAt) || whenRank(item.when) }))
+    .sort((a, b) => b.rank - a.rank || a.index - b.index)
+    .map((entry) => entry.item);
+}
+
+function whenRank(value) {
+  const text = String(value || "");
+  const iso = text.match(/(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+  if (iso) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), Number(iso[4] || 0), Number(iso[5] || 0));
+  const ago = text.match(/(\d+)\s+(minute|hour|day|week)s?\s+ago/i);
+  if (ago) {
+    const span = { minute: 60000, hour: 3600000, day: 86400000, week: 604800000 }[ago[2].toLowerCase()];
+    return Date.now() - Number(ago[1]) * span;
+  }
+  if (/just now|today/i.test(text)) return Date.now();
+  if (/yesterday/i.test(text)) return Date.now() - 86400000;
+  const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11 };
+  const named = text.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:,\s*(\d{4}))?/i);
+  if (!named) return 0;
+  const key = named[1].toLowerCase() === "sept" ? "sept" : named[1].toLowerCase().slice(0, 3);
+  const year = named[3] ? Number(named[3]) : new Date().getFullYear();
+  return Date.UTC(year, months[key], Number(named[2]));
+}
+
+function yearCard(item) {
+  const copy = item.description || (item.images?.length ? "" : "No description.");
+  return `
+    <article class="task-card announce-card">
+      <strong>${esc(item.title)}</strong>
+      <span>${esc(item.teacher)}${item.when ? ` · ${esc(item.when)}` : ""}</span>
+      ${copy ? `<p class="announce-copy">${esc(copy)}</p>` : ""}
+      ${(item.images || []).map((src) => `<img class="announce-photo" src="${esc(src)}" alt="" />`).join("")}
+    </article>
+  `;
+}
+
+function classCard(item) {
+  const where = [item.className, item.when].filter(Boolean).join(" · ");
+  return `
+    <button class="task-card announce-card" type="button" data-action="open-announcement" data-id="${esc(item.id)}">
+      <span>${esc(item.teacher)}${where ? ` · ${esc(where)}` : ""}</span>
+      <strong>${esc(item.title)}</strong>
+    </button>
+  `;
+}
+
+function announcementSheet(state) {
+  const item = (state.announcements || []).find((entry) => entry.id === state.ui.sheet?.id);
+  if (!item) return "";
+  const copy = item.description || (item.images?.length ? "" : "No description.");
+  const where = [item.className, item.when].filter(Boolean).join(" · ");
+  return `
+    <header class="sheet-head">
+      <div>
+        <p class="kicker">${esc(item.teacher)}${where ? ` · ${esc(where)}` : ""}</p>
+        <h2>${esc(item.title)}</h2>
+      </div>
+      <button class="icon-btn" type="button" data-action="close-sheet" aria-label="Close">×</button>
+    </header>
+    <div class="sheet-body">
+      ${copy ? `<p class="announce-copy">${esc(copy)}</p>` : ""}
+      ${(item.images || []).map((src) => `<img class="announce-photo" src="${esc(src)}" alt="" />`).join("")}
+    </div>
   `;
 }
 
@@ -403,7 +493,7 @@ function weekBoard(state, anchor, today) {
     const items = agenda(state, date).filter((item) => item.kind !== "routine");
     return `<section class="week-col ${date === today ? "is-today" : ""}">
       <button type="button" data-action="open-day" data-date="${date}"><strong>${WEEKDAYS_SHORT[weekday(date)]}</strong> ${Number(date.slice(8))}</button>
-      ${items.map((item) => `<button class="mini" type="button" data-action="open-item" data-kind="${item.kind}" data-id="${esc(item.id)}" data-date="${date}" style="--c:${esc(item.color)}"><b>${formatTime(item.startMin)}</b> ${esc(item.title)}</button>`).join("") || `<p class="muted tiny">Clear</p>`}
+      ${items.map((item) => `<button class="mini" type="button" data-action="open-item" data-kind="${item.kind}" data-id="${esc(item.id)}" data-date="${date}" style="--c:${esc(item.color)}"><b>${formatTime(item.startMin)}</b> ${esc(item.title)}${item.assessment ? " · Test" : ""}</button>`).join("") || `<p class="muted tiny">Clear</p>`}
     </section>`;
   }).join("")}</div>`;
 }
@@ -423,7 +513,7 @@ function dayTimeline(state, date, today, nowMin) {
       ${items.map((item) => {
         const top = ((Math.max(item.startMin, start) - start) / 60) * hour;
         const block = (Math.max(20, item.endMin - item.startMin) / 60) * hour;
-        return `<button class="t-block" type="button" data-action="open-item" data-kind="${item.kind}" data-id="${esc(item.id)}" data-date="${date}" style="top:${top}px;height:${Math.max(block - 4, 28)}px;--c:${esc(item.color)}"><strong>${esc(item.title)}</strong><span>${formatRange(item.start, item.end)}</span></button>`;
+        return `<button class="t-block" type="button" data-action="open-item" data-kind="${item.kind}" data-id="${esc(item.id)}" data-date="${date}" style="top:${top}px;height:${Math.max(block - 4, 28)}px;--c:${esc(item.color)}"><strong>${esc(item.title)}</strong><span>${formatRange(item.start, item.end)}${item.assessment ? " · Test" : ""}</span></button>`;
       }).join("")}
     </div>
   `;
@@ -448,7 +538,7 @@ function monthGrid(state, anchor, today) {
     <div class="month-head">${WEEKDAYS_SHORT.slice(1).concat(WEEKDAYS_SHORT[0]).map((day) => `<span>${day}</span>`).join("")}</div>
     <div class="month-grid">${cells.join("")}</div>
     <h3 class="month-label">${longDate(selected)}</h3>
-    <div class="stack">${selectedItems.map((item) => `<button class="row-card" type="button" data-action="open-item" data-kind="${item.kind}" data-id="${esc(item.id)}" data-date="${selected}" style="--c:${esc(item.color)}"><strong>${esc(item.title)}</strong><span>${formatRange(item.start, item.end)}</span></button>`).join("") || `<div class="empty">Nothing on this day.</div>`}</div>
+    <div class="stack">${selectedItems.map((item) => `<button class="row-card" type="button" data-action="open-item" data-kind="${item.kind}" data-id="${esc(item.id)}" data-date="${selected}" style="--c:${esc(item.color)}"><strong>${esc(item.title)}</strong><span>${formatRange(item.start, item.end)}${item.assessment ? " · Test" : ""}</span></button>`).join("") || `<div class="empty">Nothing on this day.</div>`}</div>
   `;
 }
 
@@ -465,8 +555,10 @@ function sheet(state, today, nowMin) {
     detail: () => detailSheet(state, today, nowMin),
     "test-confirm": () => testConfirm(state),
     "test-time": () => testTime(state),
+    event: () => eventSheet(state, today),
     class: () => classSheet(state),
     chore: () => choreSheet(state),
+    announcement: () => announcementSheet(state),
     "schedule-calendar": () => scheduleCalendar(state, today),
     actual: () => actualSheet(state),
     move: () => moveSheet(state, today),
@@ -634,10 +726,10 @@ function taskSheet(state, today, nowMin) {
   const status = taskStatus(state, task, today, nowMin);
   const sessions = plannedSessions(state, task.id);
   return `
-    <header class="sheet-head"><div><p class="kicker">${esc(subjectName(state, task.subjectId))}</p><h2>${esc(task.title)}</h2></div><button class="icon-btn" type="button" data-action="close-sheet" aria-label="Close">×</button></header>
+    <header class="sheet-head"><div><p class="kicker">${task.study && !task.subjectId ? "Study" : esc(subjectName(state, task.subjectId))}</p><h2>${esc(task.title)}</h2></div><button class="icon-btn" type="button" data-action="close-sheet" aria-label="Close">×</button></header>
     <div class="sheet-body">
       <p><span class="status ${status}">${STATUS_LABEL[status]}</span></p>
-      <p>${esc(cap(task.type))} · ${esc(cap(task.difficulty))} · ${task.estimated} min${task.actual ? ` · took ${task.actual} min` : ""}</p>
+      ${task.study ? `<label class="field">Length, minutes<input data-field="studyLength" data-id="${esc(task.id)}" type="number" min="15" max="240" step="5" value="${esc(task.estimated || 60)}" /></label><p class="muted">ORDUP recommends the time. The usual length is 1 hour.</p>` : `<p>${esc(cap(task.type))} · ${esc(cap(task.difficulty))} · ${task.estimated} min${task.actual ? ` · took ${task.actual} min` : ""}</p>`}
       <p>Due ${task.due ? longDate(task.due) : "sometime"}</p>
       ${task.description ? `<p>${esc(task.description)}</p>` : ""}
       ${task.notes && !/^From ManageBac\b/.test(task.notes) ? `<p class="note">${esc(task.notes)}</p>` : ""}
@@ -646,10 +738,10 @@ function taskSheet(state, today, nowMin) {
       <div class="choice-row">
         ${status !== "completed" ? `<button class="btn primary" type="button" data-action="ask-actual" data-id="${task.id}">Done</button>` : ""}
         ${biasNote(state, task.subjectId) ? `<p class="note">${esc(biasNote(state, task.subjectId))}</p>` : ""}
-        ${status !== "completed" && !sessions.length ? `<button class="btn ghost" type="button" data-action="schedule-task" data-id="${task.id}">Find a time</button>` : ""}
+        ${status !== "completed" && !sessions.length && !task.study ? `<button class="btn ghost" type="button" data-action="schedule-task" data-id="${task.id}">Find a time</button>` : ""}
         <button class="btn ghost danger" type="button" data-action="delete-task" data-id="${task.id}">Delete</button>
-        ${status !== "completed" ? `<button class="btn ghost" type="button" data-action="mark-test" data-id="${task.id}">Mark as test</button>` : ""}
-        ${status !== "completed" ? `<button class="btn ghost" type="button" data-action="add-session" data-id="${task.id}">Add another session</button>` : ""}
+        ${status !== "completed" && !task.study ? `<button class="btn ghost" type="button" data-action="mark-test" data-id="${task.id}">Mark as test</button>` : ""}
+        ${status !== "completed" && !task.study ? `<button class="btn ghost" type="button" data-action="add-session" data-id="${task.id}">Add another session</button>` : ""}
       </div>
     </div>
   `;
@@ -661,7 +753,7 @@ function testConfirm(state) {
   return `
     <div class="sheet-body confirm-copy">
       <h2>Mark as test</h2>
-      <p>This will become an assessment date. If you press Yes, this is no longer homework and you cannot change it back.</p>
+      <p>This will become an assessment date. If you press Yes, this is no longer homework.</p>
       <div class="choice-row">
         <button class="btn ghost" type="button" data-action="cancel-test" data-id="${esc(task.id)}">No</button>
         <button class="btn primary" type="button" data-action="confirm-test" data-id="${esc(task.id)}">Yes</button>
@@ -753,14 +845,107 @@ function detailSheet(state, today) {
   }
   const event = state.events.find((item) => item.id === id);
   if (!event) return "";
-  const kicker = event.assessment ? "Test" : event.source === "google" ? "Google Calendar" : "Activity";
+  const kicker = event.assessment ? "Event" : event.source === "google" ? "Google Calendar" : "Activity";
   return `
     <header class="sheet-head"><div><p class="kicker">${kicker}</p><h2>${esc(event.title)}</h2></div><button class="icon-btn" type="button" data-action="close-sheet" aria-label="Close">×</button></header>
     <div class="sheet-body">
       <p>${longDate(event.date)} · ${formatRange(event.start, event.end)}</p>
-      ${event.location ? `<p>${esc(event.location)}</p>` : ""}
-      <p class="muted">${event.assessment ? "This is an assessment on the due date." : event.source === "google" ? "ORDUP treats this as busy time." : "This stays in your weekly life outside class."}</p>
+      ${placeLine(event.place)}
+      ${event.location && !event.place?.address ? `<p>${esc(event.location)}</p>` : ""}
+      ${event.place?.name ? placeCard(event.place, false) : ""}
+      <p class="muted">${event.assessment ? "This event is a test." : event.source === "google" ? "ORDUP treats this as busy time." : "This stays in your weekly life outside class."}</p>
+      ${event.assessment ? `<div class="choice-row"><button class="btn primary" type="button" data-action="add-study" data-id="${esc(event.id)}">Add study time</button><button class="btn ghost" type="button" data-action="revert-test" data-id="${esc(event.id)}">Change back to a task</button></div>` : ""}
     </div>
+  `;
+}
+
+function eventSheet(state, today) {
+  const draft = state.ui.draft;
+  if (!draft) return "";
+  const hits = draft.placeHits || [];
+  const picked = draft.picked;
+  return `
+    <header class="sheet-head"><div><p class="kicker">Calendar</p><h2>Add event</h2></div><button class="icon-btn" type="button" data-action="close-sheet" aria-label="Close">×</button></header>
+    <div class="sheet-body">
+      <label class="field">Name<input data-field="title" maxlength="80" value="${esc(draft.title || "")}" placeholder="Dinner, practice, birthday" /></label>
+      ${placeLine(draft.place)}
+      <label class="field">Date<input data-field="date" type="date" value="${esc(draft.date || today)}" /></label>
+      <div class="split">
+        <label class="field">Starts<input data-field="start" type="time" value="${esc(draft.start || "16:00")}" /></label>
+        <label class="field">Ends<input data-field="end" type="time" value="${esc(draft.end || "17:00")}" /></label>
+      </div>
+      <h3>Destination</h3>
+      <div class="place-search ${hits.length ? "open" : ""}">
+        <div class="place-bar">
+          <input data-field="placeQuery" value="${esc(draft.placeQuery || "")}" placeholder="Search a place" aria-label="Search a place" />
+          <button type="button" data-action="search-place" aria-label="Search" ${draft.placeBusy ? "disabled" : ""}>${draft.placeBusy ? "…" : `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`}</button>
+        </div>
+        ${hits.length ? `<div class="place-menu" role="listbox">${hits.map((hit) => `<button class="place-option" type="button" role="option" data-action="pick-place" data-id="${esc(hit.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5a6.5 6.5 0 0 0-6.5 6.5c0 4.8 6.5 12.5 6.5 12.5s6.5-7.7 6.5-12.5A6.5 6.5 0 0 0 12 2.5zm0 8.8a2.3 2.3 0 1 1 0-4.6 2.3 2.3 0 0 1 0 4.6z"/></svg><span><strong>${esc(hit.name)}</strong> ${esc(placeTrail(hit))}</span></button>`).join("")}</div>` : ""}
+      </div>
+      ${draft.placeError ? `<p class="error">${esc(draft.placeError)}</p>` : ""}
+      ${draft.placeBusy && !hits.length ? `<p class="muted">Searching…</p>` : ""}
+      ${picked ? placeCard(picked, true) : ""}
+      ${draft.error ? `<p class="error" role="alert">${esc(draft.error)}</p>` : ""}
+      <button class="btn primary full" type="button" data-action="save-event">Save event</button>
+    </div>
+  `;
+}
+
+function placeLine(place) {
+  if (!place?.name) return "";
+  const address = place.address ? ` ${esc(place.address)}` : "";
+  return `<p class="place-line"><a href="${esc(place.mapsUrl)}" target="_blank" rel="noreferrer">${esc(place.name)}</a><span>${address}</span></p>`;
+}
+
+function placeTrail(hit) {
+  const name = String(hit.name || "").trim();
+  const address = String(hit.address || "").trim();
+  if (name && address.toLowerCase().startsWith(name.toLowerCase())) return address.slice(name.length).replace(/^[\s,]+/, "");
+  return address;
+}
+
+function placePhotos(place) {
+  const photos = place.photos || [];
+  if (!photos.length) return "";
+  const src = (name) => `/api/maps/photo?name=${encodeURIComponent(name)}`;
+  const rest = photos.slice(1);
+  return `
+    <img class="place-hero" src="${src(photos[0])}" alt="" />
+    ${rest.length ? `<div class="place-photos">${rest.map((name) => `<img src="${src(name)}" alt="" />`).join("")}</div>` : ""}
+  `;
+}
+
+function placeScore(place) {
+  const rating = Number(place.rating);
+  if (!Number.isFinite(rating)) return "";
+  const filled = Math.max(0, Math.min(5, Math.round(rating)));
+  const stars = `${"<i class=\"star on\">★</i>".repeat(filled)}${"<i class=\"star\">★</i>".repeat(5 - filled)}`;
+  const reviews = Number(place.ratings) || 0;
+  const count = reviews ? ` (${reviews.toLocaleString()})` : "";
+  return `<p class="place-score"><span>${rating.toFixed(1)}</span> <span class="stars" aria-label="${rating.toFixed(1)} stars">${stars}</span><span class="muted">${esc(count)}</span></p>`;
+}
+
+function placeCard(place, confirm) {
+  const site = /^https?:\/\//i.test(place.website || "") ? place.website : "";
+  let host = "";
+  try {
+    host = site ? new URL(site).hostname.replace(/^www\./, "") : "";
+  } catch {
+    host = "";
+  }
+  const open = place.openNow === true ? "Open" : place.openNow === false ? "Closed" : "";
+  return `
+    <article class="place-card">
+      ${placePhotos(place)}
+      <h3>${esc(place.name || "")}</h3>
+      ${placeScore(place)}
+      ${place.type ? `<p class="place-type">${esc(place.type)}</p>` : ""}
+      ${place.summary ? `<p class="place-summary">${esc(place.summary)}</p>` : ""}
+      ${place.address ? `<p class="place-address"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5a6.5 6.5 0 0 0-6.5 6.5c0 4.8 6.5 12.5 6.5 12.5s6.5-7.7 6.5-12.5A6.5 6.5 0 0 0 12 2.5zm0 8.8a2.3 2.3 0 1 1 0-4.6 2.3 2.3 0 0 1 0 4.6z"/></svg><span>${esc(place.address)}</span></p>` : ""}
+      ${open ? `<p class="place-open ${place.openNow ? "on" : ""}">${open}</p>` : ""}
+      ${host ? `<p><a href="${esc(site)}" target="_blank" rel="noreferrer">${esc(host)}</a></p>` : ""}
+      ${confirm ? `<button class="btn primary full" type="button" data-action="confirm-place">Confirm location</button>` : ""}
+    </article>
   `;
 }
 
@@ -872,8 +1057,8 @@ function profileSheet(state) {
       <p class="muted">Color, dark mode, and font are saved for ${esc(state.user.name || "this account")}.</p>
       <button class="btn ghost" type="button" data-action="open-settings">Settings</button>
       <h3>Google and ManageBac</h3>
-      <p class="muted">${draft.googleEmail ? `Signed in as ${esc(draft.googleEmail)}.` : "Login with the Google account your school uses."} Then add the ManageBac address so ORDUP can check it is the same school.</p>
-      ${draft.googleEmail || state.user?.name ? "" : googleButton(Boolean(draft.busy || state.ui.syncing))}
+      <p class="muted">${draft.googleEmail ? `Signed in as ${esc(draft.googleEmail)}.` : "Login with the Google account your school uses."} The button opens a new tab. Google asks for the password there, then ORDUP uses that account for ManageBac.</p>
+      ${isConnected(state) ? "" : googleButton(Boolean(draft.busy || state.ui.syncing))}
       <label class="field">ManageBac address<input data-field="schoolHost" value="${esc(draft.schoolHost || "")}" placeholder="yourschool.managebac.com" /></label>
       <h3>Privacy</h3>
       <p class="muted">ORDUP stores this plan in this browser only. The assistant reads your timetable to answer and to propose changes. You can export or delete the plan.</p>
@@ -960,7 +1145,7 @@ function onboard(state, today) {
      ${draft.homeworkTiming === "break" ? `<p class="field-label">How much break time?</p><div class="chip-row">${[15, 30, 45, 60].map((mins) => `<button class="chip ${Number(draft.breakMinutes) === mins ? "on" : ""}" type="button" data-action="set-field" data-field="breakMinutes" data-value="${mins}">${mins} minutes</button>`).join("")}</div>` : ""}
      <div class="split"><label class="field">Preferred study from<input data-field="preferredStart" type="time" value="${esc(draft.preferredStart || "16:00")}" /></label><label class="field">Until<input data-field="preferredEnd" type="time" value="${esc(draft.preferredEnd || "18:30")}" /></label></div>
      <button class="chip ${draft.weekendStudy !== false ? "on" : ""}" type="button" data-action="toggle-draft" data-field="weekendStudy">Weekend study is ok</button>`,
-    `<p class="muted">Enter the ManageBac address for your school. ORDUP checks that it matches the Google account you just used, then loads the tasks already posted.</p>
+    `<p class="muted">Enter the ManageBac address for your school. ORDUP checks that it matches the Google account you just used, then opens ManageBac with that account and loads your tasks and the latest year and class messages.</p>
      <label class="field">ManageBac address<input data-field="schoolHost" value="${esc(draft.schoolHost || "")}" placeholder="yourschool.managebac.com" /></label>
      ${draft.status ? `<p class="muted">${esc(draft.status)}</p>` : ""}`,
   ];
@@ -974,7 +1159,7 @@ function onboard(state, today) {
       ${step === 1 ? "" : `<div class="choice-row">
         <button class="btn ghost" type="button" data-action="onboard-go" data-step="${step - 1}" ${draft.busy ? "disabled" : ""}>Back</button>
         ${step === 4 ? `<button class="btn ghost" type="button" data-action="onboard-skip" ${draft.busy ? "disabled" : ""}>Skip for now</button>` : ""}
-        <button class="btn primary" type="button" data-action="onboard-next" ${draft.busy ? "disabled" : ""}>${step === 4 && draft.busy ? "Loading tasks…" : "Continue"}</button>
+        <button class="btn primary" type="button" data-action="onboard-next" ${draft.busy ? "disabled" : ""}>${step === 4 && draft.busy ? "Opening ManageBac…" : "Continue"}</button>
       </div>`}
     </section>
   `;
@@ -1006,6 +1191,7 @@ function navLinks(state, className) {
     ["today", "Today", "today"],
     ["schedule", "Schedule", "schedule"],
     ["tasks", "Tasks", "tasks"],
+    ["announcements", "Announcements", "announcements"],
     ["chores", "Chores", "chores"],
     ["calendar", "Calendar", "calendar"],
   ];
@@ -1049,6 +1235,7 @@ function icon(name) {
     today: '<rect x="4" y="5" width="16" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 3.5v3M16 3.5v3M4 9.5h16" fill="none" stroke="currentColor" stroke-width="1.8"/>',
     schedule: '<path d="M5 7h14M7 4v3M17 4v3M6 11h4M6 15h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><rect x="4" y="5" width="16" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/>',
     tasks: '<path d="M8 7h9M8 12h9M8 17h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5 7h.01M5 12h.01M5 17h.01" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>',
+    announcements: '<path d="M5 10v4l11 3.2V6.8L5 10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M16 9.2a3.4 3.4 0 0 1 0 5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M8.2 14.2c.4 1.6 1.1 2.6 2.2 3.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
     chores: '<path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-5v-5H10v5H5a1 1 0 0 1-1-1v-7.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>',
     calendar: '<rect x="4" y="5" width="16" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 10h16M9 14h2M13 14h2M9 17h2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
     bell: '<path d="M6 16h12l-1.2-2.2a6 6 0 0 1-.8-3V10a4 4 0 0 0-8 0v.8a6 6 0 0 1-.8 3L6 16z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 16a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.7"/>',

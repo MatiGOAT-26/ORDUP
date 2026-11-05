@@ -33,13 +33,14 @@ export function initState() {
   state.notices ||= [];
   state.history ||= [];
   state.chores ||= [];
+  state.announcements ||= [];
   state.memory ||= [];
   state.managebac = { ...blankManagebac(), ...(state.managebac || {}) };
   if (!state.user.timezone || state.user.timezone === "local") {
     state.user.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "local";
   }
   const tab = location.hash.replace("#", "");
-  if (["today", "schedule", "tasks", "chores", "calendar"].includes(tab)) state.ui.tab = tab;
+  if (["today", "schedule", "tasks", "announcements", "chores", "calendar"].includes(tab)) state.ui.tab = tab;
   if (state.ui.tab === "schedule") state.ui.scheduleDate = "";
   return state;
 }

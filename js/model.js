@@ -79,6 +79,7 @@ export function createEmptyState(detectedZone = "local") {
     notices: [],
     dismissed: [],
     chores: [],
+    announcements: [],
     memory: [],
     ui: freshUi(),
   };

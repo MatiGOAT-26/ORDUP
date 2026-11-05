@@ -31,6 +31,7 @@ import {
 
 const app = document.querySelector("#app");
 initState();
+finishSupabaseLogin();
 {
   const saved = getState();
   if (!saved.user.onboarded && !saved.ui.draft) {
@@ -102,6 +103,11 @@ setInterval(() => {
 
 const actions = {
   noop() {},
+  "open-announcement"(el) {
+    const state = getState();
+    state.ui.sheet = { type: "announcement", id: el.dataset.id };
+    commit();
+  },
   nav(el) {
     const state = getState();
     if (el.dataset.tab === "schedule" && state.ui.tab !== "schedule") state.ui.scheduleDate = "";
@@ -374,6 +380,8 @@ const actions = {
       removed: false,
       assessment: true,
       color: subject?.color || "#7C6AD8",
+      sourceTask: clone(task),
+      sourceSessions: state.sessions.filter((item) => item.taskId === task.id && item.status !== "removed").map((item) => clone(item)),
     };
     state.events.push(event);
     state.tasks = state.tasks.filter((item) => item.id !== task.id);
@@ -384,6 +392,78 @@ const actions = {
   },
   "save-test-time"() {
     saveTestTime();
+  },
+  "add-study"(el) {
+    const state = getState();
+    const event = state.events.find((item) => item.id === el.dataset.id && item.assessment);
+    if (!event) return;
+    const existing = state.tasks.find((task) => task.study && task.assessmentId === event.id && task.status !== "completed");
+    if (existing) {
+      state.ui.sheet = { type: "task", id: existing.id };
+      commit();
+      return;
+    }
+    const { date, min } = nowParts();
+    const minutes = 60;
+    const slot = studySlot(state, event, minutes, date, min);
+    if (!slot) {
+      state.ui.toast = { text: "There isn’t a free time before the test.", changeId: null };
+      rememberToast(state.ui.toast);
+      commit();
+      return;
+    }
+    const task = {
+      id: uid(),
+      subjectId: event.sourceTask?.subjectId || "",
+      type: "study",
+      study: true,
+      assessmentId: event.id,
+      title: `Study for ${event.title}`,
+      description: "",
+      assigned: date,
+      due: event.date || date,
+      difficulty: "medium",
+      estimated: minutes,
+      actual: null,
+      priority: "medium",
+      status: "planned",
+      notes: "",
+      link: "",
+      attachmentName: "",
+    };
+    state.tasks.unshift(task);
+    state.sessions.push({
+      id: uid(),
+      taskId: task.id,
+      date: slot.date,
+      start: slot.start,
+      end: slot.end,
+      status: "planned",
+      label: "",
+    });
+    state.ui.sheet = { type: "task", id: task.id };
+    state.ui.toast = { text: `Study time is ${whenDay(slot.date, date)} · ${formatRange(slot.start, slot.end)}.`, changeId: null };
+    rememberToast(state.ui.toast);
+    commit();
+  },
+  "revert-test"(el) {
+    const state = getState();
+    const event = state.events.find((item) => item.id === (el.dataset.id || state.ui.sheet?.id) && item.assessment);
+    if (!event) return;
+    const task = event.sourceTask ? clone(event.sourceTask) : taskFromAssessment(state, event);
+    if (state.tasks.some((item) => item.id === task.id)) task.id = uid();
+    for (const session of event.sourceSessions || []) {
+      const copy = clone(session);
+      copy.taskId = task.id;
+      if (state.sessions.some((item) => item.id === copy.id)) copy.id = uid();
+      state.sessions.push(copy);
+    }
+    state.tasks.unshift(task);
+    state.events = state.events.filter((item) => item.id !== event.id);
+    state.ui.sheet = { type: "task", id: task.id };
+    state.ui.toast = { text: "Changed back to a task", changeId: null };
+    rememberToast(state.ui.toast);
+    commit();
   },
   "add-session"(el) {
     const state = getState();
@@ -469,6 +549,146 @@ const actions = {
     state.ui.sheet = null;
     state.ui.toast = { text: "Session removed", changeId: change.id };
     rememberToast(state.ui.toast);
+    commit();
+  },
+  "add-event"() {
+    const state = getState();
+    const { date } = nowParts();
+    state.ui.draft = {
+      title: "",
+      date: state.ui.scheduleDate || date,
+      start: "16:00",
+      end: "17:00",
+      placeQuery: "",
+      placeHits: [],
+      picked: null,
+      place: null,
+      placeBusy: false,
+      placeError: "",
+      error: "",
+    };
+    state.ui.sheet = { type: "event" };
+    commit();
+  },
+  "search-place"() {
+    syncFields();
+    const state = getState();
+    const draft = state.ui.draft;
+    if (!draft) return;
+    draft.placeBusy = true;
+    draft.placeError = "";
+    draft.placeHits = [];
+    draft.picked = null;
+    commit();
+    const query = String(draft.placeQuery || "").trim();
+    fetch("/api/maps/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query }),
+    }).then(async (response) => {
+      const data = await response.json().catch(() => ({}));
+      const next = getState().ui.draft;
+      if (!next || getState().ui.sheet?.type !== "event") return;
+      next.placeBusy = false;
+      next.placeHits = Array.isArray(data.places) ? data.places : [];
+      next.placeError = data.error || (next.placeHits.length ? "" : "No places matched that search.");
+      commit();
+    }).catch(() => {
+      const next = getState().ui.draft;
+      if (!next) return;
+      next.placeBusy = false;
+      next.placeError = "Couldn’t reach Google Maps.";
+      commit();
+    });
+  },
+  "pick-place"(el) {
+    const state = getState();
+    const draft = state.ui.draft;
+    if (!draft) return;
+    draft.placeBusy = true;
+    draft.placeError = "";
+    draft.placeHits = [];
+    commit();
+    fetch("/api/maps/place", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: el.dataset.id }),
+    }).then(async (response) => {
+      const data = await response.json().catch(() => ({}));
+      const next = getState().ui.draft;
+      if (!next || getState().ui.sheet?.type !== "event") return;
+      next.placeBusy = false;
+      next.picked = data.place || null;
+      next.placeError = data.error || (next.picked ? "" : "That place didn’t open.");
+      commit();
+    }).catch(() => {
+      const next = getState().ui.draft;
+      if (!next) return;
+      next.placeBusy = false;
+      next.placeError = "Couldn’t reach Google Maps.";
+      commit();
+    });
+  },
+  "confirm-place"() {
+    const draft = getState().ui.draft;
+    if (!draft?.picked?.name) return;
+    draft.place = draft.picked;
+    draft.error = "";
+    commit();
+  },
+  "save-event"() {
+    syncFields();
+    const state = getState();
+    const draft = state.ui.draft;
+    if (!draft) return;
+    const title = String(draft.title || "").trim();
+    const date = draft.date || nowParts().date;
+    if (!title) {
+      draft.error = "Type the event name.";
+      commit();
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      draft.error = "Add the date.";
+      commit();
+      return;
+    }
+    if (!draft.start || !draft.end || draft.end <= draft.start) {
+      draft.error = "End time needs to be after the start.";
+      commit();
+      return;
+    }
+    const place = draft.place?.name ? {
+      id: draft.place.id || "",
+      name: draft.place.name,
+      address: draft.place.address || "",
+      rating: draft.place.rating,
+      ratings: draft.place.ratings || 0,
+      type: draft.place.type || "",
+      summary: draft.place.summary || "",
+      website: draft.place.website || "",
+      openNow: draft.place.openNow === true ? true : draft.place.openNow === false ? false : null,
+      mapsUrl: draft.place.mapsUrl || "",
+      photos: (draft.place.photos || []).slice(0, 10),
+    } : null;
+    state.events.push({
+      id: uid(),
+      title,
+      date,
+      start: draft.start,
+      end: draft.end,
+      location: place?.address || "",
+      place,
+      removed: false,
+      color: "#D4537E",
+    });
+    state.ui.sheet = null;
+    state.ui.draft = null;
+    state.ui.tab = "schedule";
+    state.ui.scheduleDate = date;
+    state.ui.toast = { text: "Event added", changeId: null };
+    rememberToast(state.ui.toast);
+    if (location.hash !== "#schedule") location.hash = "#schedule";
     commit();
   },
   "edit-class"(el) {
@@ -857,8 +1077,11 @@ const actions = {
       return;
     }
     applyOnboardProfile(state, draft);
-    const count = state.tasks.length;
-    finishOnboard(count ? "Your tasks are ready." : "Setup is done.", count ? "tasks" : "today");
+    draft.busy = true;
+    draft.status = "Opening ManageBac with your Google account…";
+    draft.error = "";
+    commit();
+    signInThenSync(true);
   },
   "onboard-skip"() {
     syncFields();
@@ -870,6 +1093,64 @@ const actions = {
     finishOnboard("You can connect ManageBac later from your profile.");
   },
 };
+
+async function finishSupabaseLogin() {
+  const params = new URLSearchParams(location.search);
+  const code = params.get("code");
+  if (!code) return;
+  let config = null;
+  try {
+    const response = await fetch("/api/supabase/config");
+    if (response.ok) config = await response.json();
+  } catch {
+    config = null;
+  }
+  const clean = `${location.pathname}${location.hash || ""}`;
+  if (!config?.url || !config?.anonKey) {
+    history.replaceState(null, "", clean || "/");
+    return;
+  }
+  let email = "";
+  try {
+    const { createClient } = await import("https://esm.sh/@supabase/supabase-js@2");
+    const supabase = createClient(config.url, config.anonKey, {
+      auth: { flowType: "pkce", detectSessionInUrl: false, persistSession: true },
+    });
+    const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+    const user = data?.session?.user;
+    const meta = user?.user_metadata || {};
+    const name = String(meta.full_name || meta.name || "").trim();
+    email = String(user?.email || "").trim();
+    localStorage.setItem("ordup.google.pending", JSON.stringify({
+      name,
+      email,
+      error: user ? "" : (error?.message || "Google didn’t finish signing in."),
+    }));
+  } catch (error) {
+    localStorage.setItem("ordup.google.pending", JSON.stringify({
+      name: "",
+      email: "",
+      error: error?.message || "Google didn’t finish signing in.",
+    }));
+  }
+  const host = schoolHostFromStorage();
+  if (window.opener && host && email) {
+    location.replace(`https://${host}/login`);
+    return;
+  }
+  history.replaceState(null, "", clean || "/");
+  takeGoogleAccount();
+  if (host && email) window.open(`https://${host}/login`, "ordup-managebac");
+}
+
+function schoolHostFromStorage() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("ordup.v1") || "{}");
+    return normalizeSchool(saved.managebac?.schoolHost);
+  } catch {
+    return "";
+  }
+}
 
 function adoptGoogleAccount(account) {
   const current = getState();
@@ -896,6 +1177,12 @@ function adoptGoogleAccount(account) {
     if (!current.user.onboarded) current.ui.draft.step = 2;
   }
   commit();
+  const host = normalizeSchool(current.managebac?.schoolHost);
+  if (!current.user.onboarded || !host || !validEmail(account.email)) return;
+  const started = Number(localStorage.getItem("ordup.sync.started") || 0);
+  if (Date.now() - started < 20000) return;
+  localStorage.setItem("ordup.sync.started", String(Date.now()));
+  signInThenSync(false);
 }
 
 function takeGoogleAccount() {
@@ -977,6 +1264,14 @@ function paint() {
       fillFontList(fontPick, event.target.value, fontPick.dataset.selected || current);
     });
   }
+  app.querySelector("[data-field='placeQuery']")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    actions["search-place"]();
+  });
+  app.querySelector("[data-field='studyLength']")?.addEventListener("change", (event) => {
+    applyStudyLength(event.target.dataset.id, event.target.value);
+  });
   const color = app.querySelector("[data-field='themeColor']");
   color?.addEventListener("input", () => {
     applyAppearance(state.user, nowParts().min, { color: color.value });
@@ -993,6 +1288,78 @@ function writeAppearance(partial) {
   if (partial.color) state.user.appearance.color = String(partial.color).toLowerCase();
   applyAppearance(state.user, nowParts().min);
   commit();
+}
+
+function studySlot(state, event, minutes, date, nowMin, ignoreSessionIds = []) {
+  const due = event.date && event.date >= date ? event.date : date;
+  const schoolStart = toMin(state.user.routine.schoolStart);
+  const schoolEnd = toMin(state.user.routine.schoolEnd);
+  const testStart = toMin(event.start || "23:59");
+  return recommend(state, { duration: minutes, due, today: date, nowMin, ignoreSessionIds }).find((item) => {
+    if (event.date && item.date > event.date) return false;
+    if (item.date === event.date && item.endMin > testStart) return false;
+    if (isWeekend(item.date)) return true;
+    return item.endMin <= schoolStart || item.startMin >= schoolEnd;
+  });
+}
+
+function applyStudyLength(taskId, raw) {
+  const state = getState();
+  const task = state.tasks.find((item) => item.id === taskId && item.study);
+  if (!task || task.status === "completed") return;
+  const minutes = Math.min(240, Math.max(15, Math.round(Number(raw) / 5) * 5 || 60));
+  const event = state.events.find((item) => item.id === task.assessmentId && item.assessment);
+  const session = state.sessions.find((item) => item.taskId === task.id && item.status === "planned");
+  const { date, min } = nowParts();
+  const slot = event ? studySlot(state, event, minutes, date, min, session ? [session.id] : []) : null;
+  if (!slot) {
+    state.ui.toast = { text: "There isn’t a free time for that length before the test.", changeId: null };
+    rememberToast(state.ui.toast);
+    commit();
+    return;
+  }
+  if (session) {
+    session.date = slot.date;
+    session.start = slot.start;
+    session.end = slot.end;
+  } else {
+    state.sessions.push({
+      id: uid(),
+      taskId: task.id,
+      date: slot.date,
+      start: slot.start,
+      end: slot.end,
+      status: "planned",
+      label: "",
+    });
+  }
+  task.estimated = minutes;
+  task.status = "planned";
+  state.ui.toast = { text: `Study time is ${whenDay(slot.date, date)} · ${formatRange(slot.start, slot.end)}.`, changeId: null };
+  rememberToast(state.ui.toast);
+  commit();
+}
+
+function taskFromAssessment(state, event) {
+  const color = String(event.color || "").toLowerCase();
+  const subject = state.subjects.find((item) => String(item.color || "").toLowerCase() === color);
+  return {
+    id: uid(),
+    subjectId: subject?.id || "",
+    type: "homework",
+    title: event.title,
+    description: "",
+    assigned: event.date,
+    due: event.date,
+    difficulty: "medium",
+    estimated: 30,
+    actual: null,
+    priority: "medium",
+    status: "unplanned",
+    notes: "",
+    link: "",
+    attachmentName: "",
+  };
 }
 
 function saveTestTime() {
@@ -1278,7 +1645,7 @@ function signInThenSync(finish) {
   const host = state.managebac.schoolHost;
   state.ui.syncing = true;
   if (!finish) commit();
-  const ready = state.managebac.signedIn ? Promise.resolve() : beginSignIn(host);
+  const ready = state.managebac.signedIn ? Promise.resolve() : beginSignIn(host, state.managebac.email);
   ready.then(() => {
     if (finish) applyOnboardProfile(getState(), getState().ui.draft || {});
     return syncManageBac(getState());
@@ -1338,6 +1705,12 @@ function validEmail(value) {
 
 let syncing = false;
 
+function loadSchoolAfterSetup() {
+  const state = getState();
+  if (!state.user.onboarded || state.ui.draft) return;
+  if (isConnected(state)) runSync(false);
+}
+
 function runSync(manual) {
   const state = getState();
   if (syncing || !isConnected(state)) return;
@@ -1383,6 +1756,14 @@ function finishTask(state, task, actual) {
   for (const session of state.sessions) {
     if (session.taskId !== task.id || session.status === "removed") continue;
     if (session.date > date || (session.date === date && toMin(session.start) >= min)) session.status = "removed";
+  }
+  if (task.study) {
+    const change = pushChange(`Completed ${task.title}`, undo);
+    state.ui.sheet = null;
+    state.ui.toast = { text: `Done in ${actual} min.`, changeId: change.id };
+    rememberToast(state.ui.toast);
+    commit();
+    return;
   }
   state.history.push({
     id: uid(),
@@ -1493,12 +1874,12 @@ setInterval(takeGoogleAccount, 800);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") runSync(false);
 });
-setTimeout(() => runSync(false), 1500);
+setTimeout(loadSchoolAfterSetup, 1500);
 
 window.addEventListener("hashchange", () => {
   const tab = location.hash.replace("#", "");
   const state = getState();
-  if (["today", "schedule", "tasks", "chores", "calendar"].includes(tab) && tab !== state.ui.tab) {
+  if (["today", "schedule", "tasks", "announcements", "chores", "calendar"].includes(tab) && tab !== state.ui.tab) {
     if (tab === "schedule") state.ui.scheduleDate = "";
     state.ui.tab = tab;
     state.ui.sheet = null;

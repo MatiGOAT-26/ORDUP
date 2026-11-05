@@ -80,7 +80,7 @@ export function observedWork(state, task, date, nowMin) {
 export function retuneFuture(state, subjectId, difficulty, date, nowMin) {
   let changed = 0;
   for (const task of state.tasks) {
-    if (task.subjectId !== subjectId || task.difficulty !== difficulty || task.status === "completed") continue;
+    if (task.study || task.subjectId !== subjectId || task.difficulty !== difficulty || task.status === "completed") continue;
     const sessions = state.sessions.filter((session) => session.taskId === task.id && session.status === "planned" && (session.date > date || (session.date === date && toMin(session.start) > nowMin)));
     if (sessions.length !== 1) continue;
     const next = estimateMinutes(state, {
@@ -291,7 +291,9 @@ export function agenda(state, date) {
       endMin: toMin(event.end),
       color: event.color || "#7C6AD8",
       location: event.location || "",
-      subtitle: event.assessment ? "Test" : (event.location || (event.source === "google" ? "Google Calendar" : "Activity")),
+      subtitle: event.assessment ? "Test" : (event.place?.name || event.location || (event.source === "google" ? "Google Calendar" : "Activity")),
+      assessment: !!event.assessment,
+      place: event.place || null,
       source: event.source,
       sport: !!event.sport,
     });

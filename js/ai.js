@@ -912,7 +912,7 @@ function calendarBrief(state, today) {
   }
   const events = (state.events || []).filter((event) => !event.removed && event.date >= today && event.date <= addDays(today, 21));
   lines.push(events.length ? "Events:" : "Events: none.");
-  for (const event of events.slice(0, 12)) lines.push(`- ${event.title}, ${event.date} ${event.start}-${event.end}`);
+  for (const event of events.slice(0, 12)) lines.push(`- ${event.title}${event.assessment ? " (test)" : ""}, ${event.date} ${event.start}-${event.end}`);
   const chores = (state.chores || []).filter((chore) => !chore.done);
   lines.push(chores.length ? "Chores:" : "Chores: none.");
   for (const chore of chores.slice(0, 12)) lines.push(`- ${chore.title}${chore.start ? `, ${chore.date} ${chore.start}-${chore.end}` : ""}`);
@@ -1175,7 +1175,7 @@ function taskList(state, today, lower) {
 function dayPlan(state, day, today) {
   const items = agenda(state, day).filter((item) => item.start && item.end);
   if (!items.length) return `${relativeDay(day, today)} is clear.`;
-  return items.slice(0, 8).map((item) => `${formatRange(item.start, item.end)} ${item.title}`).join("\n");
+  return items.slice(0, 8).map((item) => `${formatRange(item.start, item.end)} ${item.title}${item.assessment ? " (test)" : ""}`).join("\n");
 }
 
 function namedAnswer(text, state, today) {
@@ -1204,7 +1204,7 @@ function describeHit(state, hit, today) {
   }
   if (hit.kind === "event") {
     const event = state.events.find((item) => item.id === hit.id);
-    return `${event.title} is ${stamp(event.date, event.start, event.end, today)}.`;
+    return `${event.title} is ${event.assessment ? "a test, " : ""}${stamp(event.date, event.start, event.end, today)}.`;
   }
   if (hit.kind === "class") {
     const lesson = state.classes.find((item) => item.id === hit.id);
