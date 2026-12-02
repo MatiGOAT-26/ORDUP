@@ -1149,19 +1149,7 @@ const actions = {
     draft.busy = true;
     draft.error = "";
     commit();
-    try {
-      const response = await fetch("/api/supabase/config");
-      if (!response.ok) throw new Error("Supabase sign-in isn’t ready.");
-      location.assign("/google/start");
-    } catch (error) {
-      const current = getState();
-      if (current.ui.draft) {
-        current.ui.draft.step = 1;
-        current.ui.draft.busy = false;
-        current.ui.draft.error = error?.message || "Supabase sign-in isn’t ready.";
-      }
-      commit();
-    }
+    location.assign("/google/start");
   },
   "onboard-next"() {
     syncFields();
