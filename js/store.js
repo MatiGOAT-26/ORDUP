@@ -177,6 +177,24 @@ function pick(source, keys) {
   return next;
 }
 
+const FEEDBACK_KEY = "ordup.feedback";
+
+export function loadStoredFeedback() {
+  try {
+    const data = JSON.parse(localStorage.getItem(FEEDBACK_KEY) || "[]");
+    if (!Array.isArray(data)) return [];
+    return data.filter((item) => item && item.id && String(item.description || "").trim()).slice(0, 40);
+  } catch {
+    return [];
+  }
+}
+
+export function rememberFeedback(item) {
+  const items = [item, ...loadStoredFeedback().filter((entry) => entry.id !== item.id)].slice(0, 40);
+  localStorage.setItem(FEEDBACK_KEY, JSON.stringify(items));
+  return items;
+}
+
 function load() {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || "null");

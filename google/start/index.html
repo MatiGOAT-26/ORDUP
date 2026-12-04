@@ -62,6 +62,14 @@
     </main>
     <script type="module">
       import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+      import { applyAppearance } from "../../js/theme.js";
+
+      try {
+        const saved = JSON.parse(localStorage.getItem("ordup.v1") || "{}");
+        applyAppearance(saved.user || {}, 12 * 60);
+      } catch {
+        /* Keep the ORDUP colors already on this page. */
+      }
 
       const ordupAuth = createClient(
         "https://qpnxfeuplmlummxlymzs.supabase.co",

@@ -1191,6 +1191,13 @@ function settingsSheet(state, nowMin) {
   `;
 }
 
+function feedbackPhotoSrc(item) {
+  const photo = String(item?.photo || "");
+  if (photo.startsWith("data:image/")) return photo;
+  if (item?.photo) return `/api/feedback/photo?id=${encodeURIComponent(item.id || "")}`;
+  return "";
+}
+
 function feedbackPanel(state) {
   const form = state.ui.feedbackForm || { rating: 0, description: "", photo: "" };
   const items = state.ui.feedback || [];
@@ -1204,7 +1211,7 @@ function feedbackPanel(state) {
         <strong aria-label="${Number(item.rating) || 0} stars">${"★".repeat(Math.min(5, Math.max(0, Number(item.rating) || 0)))}${"☆".repeat(Math.max(0, 5 - Number(item.rating) || 0))}</strong>
         <span>${esc(item.name || "Student")}${when ? ` · ${esc(when)}` : ""}</span>
         <p>${esc(item.description || "")}</p>
-        ${item.photo ? `<img class="feedback-photo" src="/api/feedback/photo?id=${esc(item.id)}" alt="" />` : ""}
+        ${feedbackPhotoSrc(item) ? `<img class="feedback-photo" src="${esc(feedbackPhotoSrc(item))}" alt="" />` : ""}
       </article>
     `;
   }).join("");
@@ -1216,8 +1223,9 @@ function feedbackPanel(state) {
         <label class="field">Description<textarea data-field="feedbackDescription" rows="4" placeholder="What should ORDUP change?">${esc(form.description || "")}</textarea></label>
         <label class="btn ghost file-btn">Add a photo<input data-field="feedbackPhoto" type="file" accept="image/*" hidden /></label>
         ${form.photo ? `<img class="feedback-preview" src="${esc(form.photo)}" alt="" />` : ""}
+        ${state.ui.feedbackSaved ? `<p class="saved" role="status">Saved</p>` : ""}
         ${state.ui.feedbackError ? `<p class="error">${esc(state.ui.feedbackError)}</p>` : ""}
-        <button class="btn primary" type="button" data-action="save-feedback" ${state.ui.feedbackBusy ? "disabled" : ""}>${state.ui.feedbackBusy ? "Saving…" : "Save"}</button>
+        <button class="btn primary" type="button" data-action="save-feedback" ${state.ui.feedbackBusy ? "disabled" : ""}>${state.ui.feedbackBusy ? "Saving…" : state.ui.feedbackSaved ? "Saved" : "Save"}</button>
       </section>
       <section>
         <h3>Other feedback</h3>

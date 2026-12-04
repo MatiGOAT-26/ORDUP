@@ -24,6 +24,8 @@ import {
   getState,
   initState,
   loadEmpty,
+  loadStoredFeedback,
+  rememberFeedback,
   snapshot,
   subscribe,
   undoChange,
@@ -157,7 +159,9 @@ const actions = {
     if (rating < 1 || rating > 5) return;
     const form = feedbackForm();
     form.rating = rating;
-    getState().ui.feedbackError = "";
+    const current = getState();
+    current.ui.feedbackError = "";
+    current.ui.feedbackSaved = false;
     commit();
   },
   async "save-feedback"() {
@@ -166,47 +170,67 @@ const actions = {
     if (state.ui.feedbackBusy) return;
     if (!form.rating) {
       state.ui.feedbackError = "Choose a rating from 1 to 5 stars.";
+      state.ui.feedbackSaved = false;
       commit();
       return;
     }
-    if (!String(form.description || "").trim()) {
+    const description = String(form.description || "").trim();
+    if (!description) {
       state.ui.feedbackError = "Add a description.";
+      state.ui.feedbackSaved = false;
       commit();
       return;
     }
     state.ui.feedbackBusy = true;
     state.ui.feedbackError = "";
     commit();
+    const item = {
+      id: uid().replace(/[^a-f0-9]/gi, "").slice(0, 16).padEnd(16, "0"),
+      name: getState().user.name || "Student",
+      rating: form.rating,
+      description,
+      photo: form.photo || "",
+      at: new Date().toISOString(),
+    };
+    let items;
+    try {
+      items = rememberFeedback(item);
+    } catch {
+      const current = getState();
+      current.ui.feedbackBusy = false;
+      current.ui.feedbackSaved = false;
+      current.ui.feedbackError = "Feedback didn’t save.";
+      commit();
+      return;
+    }
     try {
       const response = await fetch("/api/feedback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          rating: form.rating,
-          description: form.description.trim(),
-          photo: form.photo || "",
-          name: getState().user.name || "Student",
+          rating: item.rating,
+          description: item.description,
+          photo: item.photo || "",
+          name: item.name,
         }),
       });
-      const data = await response.json();
-      const current = getState();
-      current.ui.feedbackBusy = false;
-      if (!response.ok) {
-        current.ui.feedbackError = data.error || "Feedback didn’t save.";
-        commit();
-        return;
+      const type = response.headers.get("content-type") || "";
+      if (response.ok && type.includes("json")) {
+        const data = await response.json();
+        if (Array.isArray(data.items) && data.items.length) items = data.items;
       }
-      current.ui.feedback = data.items || [];
-      current.ui.feedbackForm = { rating: 0, description: "", photo: "" };
-      current.ui.toast = { text: "Feedback saved", changeId: null };
-      rememberToast(current.ui.toast);
-      commit();
     } catch {
-      const current = getState();
-      current.ui.feedbackBusy = false;
-      current.ui.feedbackError = "Feedback didn’t save.";
-      commit();
+      /* The public site has no feedback server. The browser copy already saved. */
     }
+    const current = getState();
+    current.ui.feedbackBusy = false;
+    current.ui.feedbackError = "";
+    current.ui.feedbackSaved = true;
+    current.ui.feedback = items;
+    current.ui.feedbackForm = { rating: 0, description: "", photo: "" };
+    current.ui.toast = { text: "Feedback saved", changeId: null };
+    rememberToast(current.ui.toast);
+    commit();
   },
   "set-appearance-mode"(el) {
     const mode = el.dataset.mode;
@@ -1330,20 +1354,24 @@ function readFeedbackPhoto(file) {
 }
 
 async function loadFeedback() {
+  const state = getState();
+  if (state.ui.sheet?.type !== "settings") return;
+  let items = loadStoredFeedback();
   try {
     const response = await fetch("/api/feedback");
-    const data = await response.json();
-    const state = getState();
-    if (state.ui.sheet?.type !== "settings") return;
-    state.ui.feedback = data.items || [];
-    commit();
-  } catch {
-    const state = getState();
-    if (state.ui.sheet?.type === "settings") {
-      state.ui.feedbackError = "Feedback didn’t load.";
-      commit();
+    const type = response.headers.get("content-type") || "";
+    if (response.ok && type.includes("json")) {
+      const data = await response.json();
+      if (Array.isArray(data.items) && data.items.length) items = data.items;
     }
+  } catch {
+    /* Keep feedback that was saved in this browser. */
   }
+  const current = getState();
+  if (current.ui.sheet?.type !== "settings") return;
+  current.ui.feedback = items;
+  if (current.ui.feedbackError === "Feedback didn’t load.") current.ui.feedbackError = "";
+  commit();
 }
 
 function refreshSchoolCheck() {
@@ -1378,6 +1406,7 @@ function paint() {
   const feedbackText = app.querySelector("[data-field='feedbackDescription']");
   feedbackText?.addEventListener("input", () => {
     feedbackForm().description = feedbackText.value;
+    getState().ui.feedbackSaved = false;
   });
   const feedbackPhoto = app.querySelector("[data-field='feedbackPhoto']");
   feedbackPhoto?.addEventListener("change", () => {
