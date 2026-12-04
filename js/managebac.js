@@ -147,15 +147,19 @@ async function runSync(state) {
   link.lastError = "";
   try {
     const board = await portal("/api/managebac/announcements", { schoolHost: link.schoolHost });
-    storeAnnouncements(state, board);
-  } catch {
+    if (!storeAnnouncements(state, board)) {
+      link.lastError = board?.error || "ManageBac didn’t send class messages or year announcements.";
+    }
+  } catch (error) {
     state.announcements ||= [];
+    link.lastError = error?.message || "Couldn’t load class messages or year announcements.";
   }
   return { added, updated, scheduled };
 }
 
 export function storeAnnouncements(state, board) {
   if (!board || board.error || board.loggedOut) return false;
+  if (!Array.isArray(board.year) || !Array.isArray(board.classes)) return false;
   state.announcements = [
     ...(board.year || []).map((item) => announcementFrom(item, "year")),
     ...(board.classes || []).map((item) => announcementFrom(item, "class")),
@@ -201,8 +205,9 @@ async function portal(path, body) {
   } catch {
     throw new Error("Couldn’t reach the ORDUP server. Start it with python3 server.py.");
   }
-  const data = await response.json().catch(() => ({}));
-  if (response.status === 404) {
+  const type = response.headers.get("content-type") || "";
+  const data = type.includes("json") ? await response.json().catch(() => null) : null;
+  if (!data || typeof data !== "object") {
     throw new Error("Start ORDUP with python3 server.py so it can open ManageBac.");
   }
   return data;

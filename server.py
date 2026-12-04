@@ -314,7 +314,7 @@ def cached_attachment(url):
     target = str(url or "").strip()
     if not target:
         return None
-    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announcement-photos")
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Announcement photos")
     try:
         with open(os.path.join(folder, "index.json"), encoding="utf-8") as handle:
             mapping = json.load(handle)

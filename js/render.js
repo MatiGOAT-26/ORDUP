@@ -266,7 +266,7 @@ function tasks(state, today, nowMin) {
   const filter = state.ui.taskFilter || "open";
   const items = state.tasks.filter((task) => {
     const status = taskStatus(state, task, today, nowMin);
-    if (filter === "open") return status !== "completed" && status !== "overdue";
+    if (filter === "open") return status !== "completed";
     if (filter === "done") return status === "completed";
     if (filter === "overdue") return status === "overdue";
     return true;
@@ -276,7 +276,7 @@ function tasks(state, today, nowMin) {
       <div class="section-head">
         <h2>Homework and exams</h2>
         <div class="choice-row">
-          ${isConnected(state) ? `<button class="btn ghost" type="button" data-action="sync-managebac" ${state.ui.syncing ? "disabled" : ""}>${state.ui.syncing ? "Syncing…" : "Sync ManageBac"}</button>` : ""}
+          ${state.managebac?.schoolHost ? `<button class="btn ghost" type="button" data-action="sync-managebac" ${state.ui.syncing ? "disabled" : ""}>${state.ui.syncing ? "Syncing…" : "Sync ManageBac"}</button>` : ""}
           <button class="btn primary" type="button" data-action="add-task">Add homework</button>
         </div>
       </div>
@@ -313,15 +313,23 @@ function announcements(state) {
   const year = newestFirst(items.filter((item) => item.kind === "year"));
   const classes = newestFirst(items.filter((item) => item.kind === "class"));
   const waiting = state.ui.syncing ? "Loading from ManageBac…" : "Nothing from ManageBac yet.";
+  const problem = state.managebac?.lastError ? `<p class="error">${esc(state.managebac.lastError)}</p>` : "";
   return `
-    <section class="announce-grid">
-      <div>
-        <div class="section-head"><h2>Year announcements</h2></div>
-        ${year.length ? `<div class="stack">${year.map((item) => yearCard(item)).join("")}</div>` : `<div class="empty">${waiting}</div>`}
+    <section>
+      <div class="section-head">
+        <h2>From ManageBac</h2>
+        ${state.managebac?.schoolHost ? `<button class="btn ghost" type="button" data-action="sync-managebac" ${state.ui.syncing ? "disabled" : ""}>${state.ui.syncing ? "Syncing…" : "Sync ManageBac"}</button>` : ""}
       </div>
-      <div>
-        <div class="section-head"><h2>Class messages</h2></div>
-        ${classes.length ? `<div class="stack">${classes.map((item) => classCard(item)).join("")}</div>` : `<div class="empty">${waiting}</div>`}
+      ${problem}
+      <div class="announce-grid">
+        <div>
+          <div class="section-head"><h2>Year announcements</h2></div>
+          ${year.length ? `<div class="stack">${year.map((item) => yearCard(item)).join("")}</div>` : `<div class="empty">${waiting}</div>`}
+        </div>
+        <div>
+          <div class="section-head"><h2>Class messages</h2></div>
+          ${classes.length ? `<div class="stack">${classes.map((item) => classCard(item)).join("")}</div>` : `<div class="empty">${waiting}</div>`}
+        </div>
       </div>
     </section>
   `;

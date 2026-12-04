@@ -1176,9 +1176,11 @@ const actions = {
       return;
     }
     applyOnboardProfile(state, draft);
+    draft.busy = true;
     draft.error = "";
-    draft.status = "";
-    finishOnboard("The school matches your Google account.");
+    draft.status = "Opening ManageBac with your Google account…";
+    commit();
+    signInThenSync(true);
   },
   "onboard-skip"() {
     syncFields();
@@ -1258,7 +1260,7 @@ function adoptGoogleAccount(account) {
     current.ui.draft.name = profile.name;
     if (profile.grade) current.ui.draft.grade = profile.grade;
     if (account.email) current.ui.draft.googleEmail = account.email;
-    if (host && current.user.onboarded) current.ui.draft.schoolHost = host;
+    if (host) current.ui.draft.schoolHost = host;
     if (!current.ui.draft.school && current.user.school) current.ui.draft.school = current.user.school;
     current.ui.draft.busy = false;
     current.ui.draft.error = "";
@@ -1871,7 +1873,15 @@ let syncing = false;
 function loadSchoolAfterSetup() {
   const state = getState();
   if (!state.user.onboarded || state.ui.draft) return;
-  if (isConnected(state)) runSync(false);
+  if (isConnected(state)) {
+    runSync(false);
+    return;
+  }
+  if (!normalizeSchool(state.managebac?.schoolHost) || !validEmail(state.managebac?.email)) return;
+  const started = Number(localStorage.getItem("ordup.sync.started") || 0);
+  if (Date.now() - started < 20000) return;
+  localStorage.setItem("ordup.sync.started", String(Date.now()));
+  signInThenSync(false);
 }
 
 function runSync(manual) {
