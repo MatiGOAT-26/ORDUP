@@ -281,6 +281,7 @@ function tasks(state, today, nowMin) {
         </div>
       </div>
       ${state.managebac?.lastError ? `<p class="error">${esc(state.managebac.lastError)}</p>` : ""}
+      ${managebacSignIn(state)}
       <div class="chip-row">
         ${["open", "overdue", "done", "all"].map((key) => `<button class="chip ${filter === key ? "on" : ""}" type="button" data-action="filter-tasks" data-filter="${key}">${cap(key === "open" ? "To do" : key)}</button>`).join("")}
       </div>
@@ -321,6 +322,7 @@ function announcements(state) {
         ${state.managebac?.schoolHost ? `<button class="btn ghost" type="button" data-action="sync-managebac" ${state.ui.syncing ? "disabled" : ""}>${state.ui.syncing ? "Syncing…" : "Sync ManageBac"}</button>` : ""}
       </div>
       ${problem}
+      ${managebacSignIn(state)}
       <div class="announce-grid">
         <div>
           <div class="section-head"><h2>Year announcements</h2></div>
@@ -328,7 +330,7 @@ function announcements(state) {
         </div>
         <div>
           <div class="section-head"><h2>Class messages</h2></div>
-          ${classes.length ? `<div class="stack">${classes.map((item) => classCard(item)).join("")}</div>` : `<div class="empty">${waiting}</div>`}
+          ${classes.length ? classDays(classes) : `<div class="empty">${waiting}</div>`}
         </div>
       </div>
     </section>
@@ -410,6 +412,38 @@ function whenRank(value) {
   const key = named[1].toLowerCase() === "sept" ? "sept" : named[1].toLowerCase().slice(0, 3);
   const year = named[3] ? Number(named[3]) : new Date().getFullYear();
   return Date.UTC(year, months[key], Number(named[2]));
+}
+
+function managebacSignIn(state) {
+  if (!state.managebac?.schoolHost || isConnected(state)) return "";
+  return `
+    <div class="empty">
+      <p>Each student signs in to their own ManageBac once.</p>
+      <p>Open your school’s page, then press <strong>Sign in with Google</strong>.</p>
+      <button class="btn primary" type="button" data-action="open-managebac-login" ${state.ui.syncing ? "disabled" : ""}>Open ManageBac sign-in</button>
+    </div>
+  `;
+}
+
+function classDays(items) {
+  const groups = new Map();
+  for (const item of items) {
+    const label = messageDay(item);
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(item);
+  }
+  return [...groups.entries()].map(([label, posts]) => `
+    <h3>${esc(label)}</h3>
+    <div class="stack">${posts.map((item) => classCard(item)).join("")}</div>
+  `).join("");
+}
+
+function messageDay(item) {
+  const stamp = Number(item.sortAt) || 0;
+  if (stamp > 0) {
+    return new Date(stamp).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+  }
+  return item.when || "Undated";
 }
 
 function classLabel(name) {
@@ -1152,6 +1186,7 @@ function profileSheet(state) {
       <h3>Google and ManageBac</h3>
       <p class="muted">${draft.googleEmail ? `Signed in as ${esc(draft.googleEmail)}.` : "Your school Google account is saved with ORDUP."}</p>
       <label class="field">ManageBac address<input data-field="schoolHost" value="${esc(draft.schoolHost || "")}" placeholder="yourschool.managebac.com" /></label>
+      ${managebacSignIn(state)}
       <h3>Privacy</h3>
       <p class="muted">ORDUP stores this plan in this browser only. The assistant reads your timetable to answer and to propose changes. You can export or delete the plan.</p>
       <h3>Recent changes</h3>
@@ -1261,9 +1296,11 @@ function managebacStep(draft) {
     : typed
       ? "This doesn’t match the Google account you signed in with."
       : "";
-  return `<p class="muted">This is a double-checking step.</p>
+  return `<p class="muted">This is your own ManageBac, matched to the Google account you just used.</p>
      <label class="field">ManageBac address<input data-field="schoolHost" value="${esc(draft.schoolHost || "")}" placeholder="yourschool.managebac.com" /></label>
-     <p class="${ready ? "muted" : "error"}" data-school-check ${message ? "" : "hidden"}>${esc(message)}</p>`;
+     <p class="${ready ? "muted" : "error"}" data-school-check ${message ? "" : "hidden"}>${esc(message)}</p>
+     <p class="muted">Open your school’s ManageBac page and press <strong>Sign in with Google</strong>. Each student does this once.</p>
+     <button class="btn primary" type="button" data-action="open-managebac-login" ${ready ? "" : "disabled"}>Open ManageBac sign-in</button>`;
 }
 
 function onboard(state, today) {

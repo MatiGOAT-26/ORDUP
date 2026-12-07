@@ -51,6 +51,11 @@ export function schoolMatchesEmail(email, schoolHost) {
   return schoolLabels(email).includes(subdomain);
 }
 
+export function managebacLoginUrl(schoolHost) {
+  const host = normalizeSchool(schoolHost);
+  return host ? `https://${host}/login` : "";
+}
+
 export function apiHostFor(schoolHost, chosen) {
   const pick = String(chosen || "");
   const known = ["api.managebac.com", "api.managebac.us", "api.us.managebac.com", "api.managebac.cn"];
@@ -94,7 +99,7 @@ export function syncManageBac(state) {
 export async function beginSignIn(schoolHost, email) {
   const start = await portal("/api/managebac/login", { schoolHost, email: email || "" });
   if (start.error) throw new Error(start.error);
-  if (start.skipped || start.state === "ready") return;
+  if (start.state === "managebac" || start.skipped || start.state === "ready") return;
   const deadline = Date.now() + 4 * 60 * 1000;
   while (Date.now() < deadline) {
     await wait(1500);
@@ -108,10 +113,12 @@ export async function beginSignIn(schoolHost, email) {
 async function runSync(state) {
   const link = state.managebac;
   if (!link?.schoolHost) throw new Error("Add your school’s ManageBac address.");
+  dropSharedTask(state);
   const data = await portal("/api/managebac/tasks", { schoolHost: link.schoolHost });
   if (data.loggedOut) {
     link.signedIn = false;
-    throw new Error(data.error || "Sign in to ManageBac with Google again.");
+    storeAnnouncements(state, { year: await yearAnnouncements(), classes: [] });
+    throw new Error(data.error || "Press Sign in with Google on your school’s ManageBac page.");
   }
   if (data.error) throw new Error(data.error);
   const { date } = nowParts();
@@ -200,6 +207,251 @@ function allowedImage(src) {
   return src.startsWith("https://") && src.includes("/attachments/");
 }
 
+const SHARED_TASK_ID = "inter-house-football-signup";
+const MONTH_NUMBERS = {
+  january: 1, jan: 1, february: 2, feb: 2, march: 3, mar: 3, april: 4, apr: 4,
+  may: 5, june: 6, jun: 6, july: 7, jul: 7, august: 8, aug: 8,
+  september: 9, sept: 9, sep: 9, october: 10, oct: 10, november: 11, nov: 11, december: 12, dec: 12,
+};
+const TASK_STATUSES = new Set([
+  "pending", "submitted", "late", "missing", "overdue", "not submitted",
+  "not assessed yet", "complete", "completed", "returned", "excused",
+]);
+
+function dropSharedTask(state) {
+  state.tasks = (state.tasks || []).filter((task) => task.managebacId !== SHARED_TASK_ID && task.id !== `mb-${SHARED_TASK_ID}`);
+}
+
+async function yearAnnouncements() {
+  try {
+    const board = await loadBoard();
+    return Array.isArray(board.year) ? board.year : [];
+  } catch {
+    return [];
+  }
+}
+
+function htmlLines(html) {
+  if (typeof DOMParser !== "undefined") {
+    const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
+    return String(doc.body?.innerText || "").split(/\n/).map((line) => line.replace(/\u00a0/g, " ").trim()).filter(Boolean);
+  }
+  return String(html || "").replace(/<[^>]+>/g, "\n").split(/\n/).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+
+function parseDue(value, category, today) {
+  let month = null;
+  let day = null;
+  let year = null;
+  let clock = null;
+  let meridiem = null;
+  for (const token of String(value || "").replace(/,/g, " ").split(/\s+/)) {
+    const piece = token.replace(/^[.\s]+|[.\s]+$/g, "");
+    if (!piece) continue;
+    const monthKey = piece.toLowerCase().replace(/\.$/, "");
+    if (month == null && MONTH_NUMBERS[monthKey]) {
+      month = MONTH_NUMBERS[monthKey];
+      continue;
+    }
+    if (clock == null && /^\d{1,2}:\d{2}$/.test(piece)) {
+      clock = piece;
+      continue;
+    }
+    if (piece.toUpperCase() === "AM" || piece.toUpperCase() === "PM") {
+      meridiem = piece.toUpperCase();
+      continue;
+    }
+    if (/^\d+$/.test(piece)) {
+      const number = Number(piece);
+      if (year == null && number > 2000) year = number;
+      else if (day == null && number >= 1 && number <= 31) day = number;
+    }
+  }
+  if (!(month && day && clock && meridiem)) return "";
+  const [hourText, minuteText] = clock.split(":");
+  let hour = Number(hourText);
+  const minute = Number(minuteText);
+  if (meridiem === "PM" && hour < 12) hour += 12;
+  if (meridiem === "AM" && hour === 12) hour = 0;
+  if (year == null) {
+    year = today.getFullYear();
+    const candidate = new Date(year, month - 1, day);
+    if (category === "upcoming" && candidate < today && month < today.getMonth() + 1) year += 1;
+    if (category !== "upcoming" && (candidate - today) / 86400000 > 45) year -= 1;
+  }
+  const stamp = new Date(year, month - 1, day, hour, minute);
+  if (Number.isNaN(stamp.getTime()) || stamp.getMonth() !== month - 1) return "";
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function likelyTitle(value) {
+  const title = String(value || "").trim();
+  if (title.length < 3 || title.length > 180) return false;
+  const lowered = title.toLowerCase();
+  if (TASK_STATUSES.has(lowered) || ["upcoming", "past", "overdue", "show more", "tasks & deadlines"].includes(lowered)) return false;
+  return true;
+}
+
+function taskHref(title, html) {
+  const wanted = title.toLowerCase().replace(/\s+/g, " ");
+  const pattern = /<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let match = pattern.exec(String(html || ""));
+  while (match) {
+    const href = match[1];
+    const text = match[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+    if (text === wanted && (href.includes("core_tasks") || href.includes("/tasks/"))) return href;
+    match = pattern.exec(String(html || ""));
+  }
+  return "";
+}
+
+function taskIdFrom(href) {
+  for (const marker of ["/core_tasks/", "/tasks/"]) {
+    if (href.includes(marker)) {
+      const piece = href.split(marker)[1].split("?")[0].split("/")[0];
+      if (piece) return piece;
+    }
+  }
+  return "";
+}
+
+function parseTasksPage(html, view, today) {
+  const lines = htmlLines(html);
+  const dueIndexes = lines.map((line, index) => (parseDue(line, view, today) ? index : -1)).filter((index) => index >= 0);
+  const tasks = [];
+  dueIndexes.forEach((dueIndex, position) => {
+    const title = dueIndex ? lines[dueIndex - 1] : "";
+    const due = parseDue(lines[dueIndex], view, today);
+    if (!due || !likelyTitle(title)) return;
+    const nextDue = dueIndexes[position + 1] ?? lines.length;
+    const block = lines.slice(dueIndex, nextDue);
+    const course = block[1] && !TASK_STATUSES.has(block[1].toLowerCase()) ? block[1] : "";
+    const status = block.find((line) => TASK_STATUSES.has(line.toLowerCase())) || "";
+    const href = taskHref(title, html);
+    const id = taskIdFrom(href) || `${title}|${course}|${due}`;
+    tasks.push({ id, title, course, due, status, href, view, key: `${id}|${due}` });
+  });
+  return tasks;
+}
+
+function classTargets(html, host) {
+  const found = [];
+  const seen = new Set();
+  const pattern = /<a\b[^>]*href="([^"]*\/student\/classes\/(\d+))[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+  let match = pattern.exec(String(html || ""));
+  while (match) {
+    const id = match[2];
+    const href = match[1];
+    if (!seen.has(id) && !/\/(messages|discussions|tasks|units|files)\b/i.test(href)) {
+      seen.add(id);
+      const name = match[3].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      found.push({ id, name });
+    }
+    match = pattern.exec(String(html || ""));
+  }
+  return found.map((item) => ({ url: `https://${host}/student/classes/${item.id}/messages`, name: item.name }));
+}
+
+function personName(value) {
+  const text = String(value || "").trim();
+  if (!text || text.length > 48 || /\d/.test(text)) return false;
+  let words = text.replace(/\./g, "").split(/\s+/);
+  if (words.length < 2 || words.length > 4) return false;
+  if (["mr", "mrs", "ms", "miss", "dr", "mx"].includes(words[0].toLowerCase())) words = words.slice(1);
+  return words.every((word) => word[0] && word[0] === word[0].toUpperCase() && /^[A-Za-z'-]+$/.test(word));
+}
+
+function parseClassPosts(html, className) {
+  if (typeof DOMParser !== "undefined") {
+    const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
+    const posts = [];
+    for (const card of doc.querySelectorAll(".discussion")) {
+      const link = [...card.querySelectorAll("a[href]")].find((node) => /\/(messages|discussions)\/\d+/.test(node.getAttribute("href") || ""));
+      const href = link?.getAttribute("href") || "";
+      const id = (href.match(/\/(?:messages|discussions)\/(\d+)/) || [])[1];
+      const title = String(link?.textContent || "").replace(/\s+/g, " ").trim();
+      if (!id || title.length < 2) continue;
+      const time = card.querySelector("time");
+      const lines = String(card.textContent || "").split(/\n/).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+      const teacher = lines.find((line) => line.toLowerCase() !== title.toLowerCase() && personName(line)) || "";
+      posts.push({
+        id,
+        title,
+        teacher,
+        when: String(time?.textContent || "").replace(/\s+/g, " ").trim(),
+        sortAt: Date.parse(time?.getAttribute("datetime") || "") || 0,
+        description: lines.filter((line) => line !== title && line !== teacher).join("\n").slice(0, 2000),
+        className,
+        images: [],
+        links: [],
+      });
+    }
+    if (posts.length) return posts;
+  }
+  const posts = [];
+  const pattern = /<a\b[^>]*href="[^"]*\/(?:messages|discussions)\/(\d+)[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+  let match = pattern.exec(String(html || ""));
+  while (match) {
+    const title = match[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    if (title.length >= 2 && title.length <= 180) {
+      posts.push({ id: match[1], title, teacher: "", when: "", sortAt: 0, description: "", className, images: [], links: [] });
+    }
+    match = pattern.exec(String(html || ""));
+  }
+  return posts;
+}
+
+async function studentPage(host, path) {
+  let response;
+  try {
+    response = await fetch(`https://${host}${path}`, { credentials: "include", mode: "cors", redirect: "follow" });
+  } catch (error) {
+    const blocked = new Error("ManageBac did not let ORDUP read your Tasks and deadlines.");
+    blocked.loggedOut = true;
+    blocked.blocked = true;
+    throw blocked;
+  }
+  const text = await response.text();
+  const finalUrl = String(response.url || "");
+  if (response.status === 401 || /\/login(?:[/?#]|$)/.test(finalUrl) || text.includes('"location":"/login"')) {
+    const loggedOut = new Error("Press Sign in with Google on your school’s ManageBac page. Each student does this once.");
+    loggedOut.loggedOut = true;
+    throw loggedOut;
+  }
+  if (!response.ok) throw new Error("ManageBac didn’t send that list.");
+  return text;
+}
+
+async function readTasks(host) {
+  const today = new Date();
+  const tasks = [];
+  const seen = new Set();
+  for (const view of ["upcoming", "past", "overdue"]) {
+    const html = await studentPage(host, `/student/tasks_and_deadlines?view=${view}`);
+    for (const task of parseTasksPage(html, view, today)) {
+      if (seen.has(task.key)) continue;
+      seen.add(task.key);
+      tasks.push(task);
+    }
+  }
+  return { tasks };
+}
+
+async function readAnnouncements(host) {
+  const classesPage = await studentPage(host, "/student/classes");
+  const classes = [];
+  const seen = new Set();
+  for (const target of classTargets(classesPage, host).slice(0, 30)) {
+    const html = await studentPage(host, new URL(target.url).pathname);
+    for (const post of parseClassPosts(html, target.name)) {
+      if (!post.id || seen.has(post.id)) continue;
+      seen.add(post.id);
+      classes.push(post);
+    }
+  }
+  return { year: await yearAnnouncements(), classes };
+}
+
 let boardPromise = null;
 
 function loadBoard() {
@@ -236,15 +488,23 @@ async function postJson(path, body) {
 async function portal(path, body) {
   const posted = await postJson(path, body);
   if (posted) return posted;
-  if (path.endsWith("/login")) return { state: "ready", skipped: true };
-  if (path.endsWith("/status")) return { state: "ready" };
-  const board = await loadBoard();
-  if (path.endsWith("/tasks")) return { tasks: Array.isArray(board.tasks) ? board.tasks : [] };
-  if (path.endsWith("/announcements")) {
-    return {
-      year: Array.isArray(board.year) ? board.year : [],
-      classes: Array.isArray(board.classes) ? board.classes : [],
-    };
+  const host = normalizeSchool(body?.schoolHost);
+  if (path.endsWith("/login")) return { state: "managebac", loginUrl: managebacLoginUrl(host) };
+  if (path.endsWith("/status")) return { state: "managebac" };
+  if (!host) throw new Error("Add your school’s ManageBac address.");
+  try {
+    if (path.endsWith("/tasks")) return await readTasks(host);
+    if (path.endsWith("/announcements")) return await readAnnouncements(host);
+  } catch (error) {
+    if (error?.loggedOut) {
+      return {
+        loggedOut: true,
+        error: error.blocked
+          ? "ManageBac did not let ORDUP read your Tasks and deadlines. Press Sign in with Google on your school’s ManageBac page once, then return here."
+          : error.message,
+      };
+    }
+    throw error;
   }
   throw new Error("ManageBac lists didn’t load.");
 }

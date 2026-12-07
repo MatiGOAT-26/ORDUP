@@ -1,8 +1,8 @@
 import { prepareModel, respond, respondChoice } from "./ai.js";
 import { blockLength, choreRepeatLabel, choreStep, classEndNotices, estimateMinutes, guessChoreMinutes, nextChoreDate, observedWork, pickRecommendations, recommend, repackSchedule, retuneFuture, shiftStaleSessions, subjectById, taskById } from "./engine.js";
-import { apiHostFor, beginSignIn, isConnected, normalizeSchool, profileFromGoogleName, schoolHostFromEmail, schoolMatchesEmail, syncManageBac } from "./managebac.js?v=89";
+import { apiHostFor, beginSignIn, isConnected, managebacLoginUrl, normalizeSchool, profileFromGoogleName, schoolHostFromEmail, schoolMatchesEmail, syncManageBac } from "./managebac.js?v=90";
 import { blankManagebac } from "./model.js";
-import { liveCountdown, render } from "./render.js?v=89";
+import { liveCountdown, render } from "./render.js?v=90";
 import { appearanceOf, applyAppearance, DEFAULT_APPEARANCE, fillFontList, GOOGLE_FONTS } from "./theme.js";
 import {
   addDays,
@@ -1165,6 +1165,19 @@ const actions = {
     }
     runSync(true);
   },
+  "open-managebac-login"() {
+    const state = getState();
+    const draft = state.ui.draft;
+    const email = String(draft?.googleEmail || state.managebac?.email || "").trim().toLowerCase();
+    const host = normalizeSchool(draft?.schoolHost || state.managebac?.schoolHost);
+    if (!host || (email && !schoolMatchesEmail(email, host))) return;
+    if (draft) draft.schoolHost = host;
+    state.managebac.schoolHost = host;
+    if (email) state.managebac.email = email;
+    localStorage.setItem("ordup.managebac.login", JSON.stringify({ host, pending: true, at: Date.now() }));
+    window.open(managebacLoginUrl(host), "_blank", "noopener,noreferrer");
+    commit();
+  },
   async "google-login"() {
     const state = getState();
     const draft = state.ui.draft || onboardDraft(state);
@@ -1202,7 +1215,7 @@ const actions = {
     applyOnboardProfile(state, draft);
     draft.busy = true;
     draft.error = "";
-    draft.status = "Opening ManageBac with your Google account…";
+    draft.status = "Opening your ManageBac sign-in…";
     commit();
     signInThenSync(true);
   },
@@ -2074,7 +2087,25 @@ window.addEventListener("storage", (event) => {
 takeGoogleAccount();
 setInterval(takeGoogleAccount, 800);
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") runSync(false);
+  if (document.visibilityState !== "visible") return;
+  let flag = null;
+  try {
+    flag = JSON.parse(localStorage.getItem("ordup.managebac.login") || "null");
+  } catch {
+    flag = null;
+  }
+  if (flag?.pending && Date.now() - Number(flag.at || 0) < 30 * 60 * 1000) {
+    flag.pending = false;
+    localStorage.setItem("ordup.managebac.login", JSON.stringify(flag));
+    const state = getState();
+    const host = normalizeSchool(flag.host || state.managebac?.schoolHost);
+    if (host) {
+      state.managebac.schoolHost = host;
+      signInThenSync(false);
+      return;
+    }
+  }
+  runSync(false);
 });
 setTimeout(loadSchoolAfterSetup, 1500);
 
