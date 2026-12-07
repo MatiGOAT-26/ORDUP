@@ -335,9 +335,17 @@ function announcements(state) {
   `;
 }
 
+function announcementImageSrc(src) {
+  if (src.startsWith("/Announcement%20photos/") || src.startsWith("/Announcement photos/")) return src;
+  if (/^https:\/\/[^/]*managebac\.[^/]+\/attachments\//i.test(src)) {
+    return `/api/managebac/photo?url=${encodeURIComponent(src)}`;
+  }
+  return "";
+}
+
 function announceMedia(item) {
-  const photos = (item.images || []).filter((src) => /^https:\/\/[^/]*managebac\.[^/]+\/attachments\//i.test(src)).map((src) => (
-    `<img class="announce-photo" src="/api/managebac/photo?url=${encodeURIComponent(src)}" alt="" />`
+  const photos = (item.images || []).map(announcementImageSrc).filter(Boolean).map((src) => (
+    `<img class="announce-photo" src="${esc(src)}" alt="" />`
   )).join("");
   const links = announcementLinks(item).map((link) => (
     `<a class="announce-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(link.text || "Open link")}</a>`

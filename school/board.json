@@ -1,0 +1,71 @@
+{
+  "tasks": [
+    {
+      "id": "inter-house-football-signup",
+      "title": "Sign up for inter house football",
+      "course": "Activities",
+      "due": "2026-11-11",
+      "status": "pending"
+    }
+  ],
+  "year": [
+    {
+      "id": "inter-house-football",
+      "title": "Inter house football",
+      "teacher": "Victoria Shanghai Academy",
+      "when": "16–27 November",
+      "sortAt": 1763265600000,
+      "description": "9/F Gym at lunchtime. Teams of 5 a-side with subs. Sign-up closes at 4pm on Wednesday 11 November. Wear a house T to play.",
+      "images": ["/Announcement%20photos/e0b9ad3328d19b06143b.png"]
+    },
+    {
+      "id": "shark-bites",
+      "title": "Open Shark Bites",
+      "teacher": "Victoria Shanghai Academy",
+      "when": "",
+      "sortAt": 1762502400000,
+      "description": "Open Shark Bites.",
+      "images": ["/Announcement%20photos/782e910cb8cc8e687d6a.png"]
+    },
+    {
+      "id": "lift-usage",
+      "title": "Students lift usage",
+      "teacher": "Victoria Shanghai Academy",
+      "when": "",
+      "sortAt": 1761897600000,
+      "description": "Lift times for primary and secondary students, and when a lift pass is needed.",
+      "images": ["/Announcement%20photos/431f6e4922a5205f8ce8.png"]
+    },
+    {
+      "id": "banned-books-2026",
+      "title": "Let books be",
+      "teacher": "Victoria Shanghai Academy",
+      "when": "2026",
+      "sortAt": 1759536000000,
+      "description": "Banned Books Week 2026. Protect the freedom to read.",
+      "images": ["/Announcement%20photos/b594a4bc905e94dd3ef4.png"]
+    }
+  ],
+  "classes": [
+    {
+      "id": "criterion-b",
+      "title": "Criterion B: Developing",
+      "teacher": "Class",
+      "when": "",
+      "sortAt": 1761000000000,
+      "description": "Storytelling rubric: techniques, examples, and how they are used.",
+      "images": ["/Announcement%20photos/f325f192fe6251f8e39d.png"],
+      "className": ""
+    },
+    {
+      "id": "email-format",
+      "title": "Email format",
+      "teacher": "Class",
+      "when": "",
+      "sortAt": 1760900000000,
+      "description": "How to set out an email: sender, recipient, date, subject, greeting, and closing.",
+      "images": ["/Announcement%20photos/0fcbda7034125feffcea.png"],
+      "className": "Chinese"
+    }
+  ]
+}

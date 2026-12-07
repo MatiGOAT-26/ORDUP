@@ -94,6 +94,7 @@ export function syncManageBac(state) {
 export async function beginSignIn(schoolHost, email) {
   const start = await portal("/api/managebac/login", { schoolHost, email: email || "" });
   if (start.error) throw new Error(start.error);
+  if (start.skipped || start.state === "ready") return;
   const deadline = Date.now() + 4 * 60 * 1000;
   while (Date.now() < deadline) {
     await wait(1500);
@@ -176,7 +177,7 @@ function announcementFrom(item, kind) {
     when: String(item.when || "").trim(),
     sortAt: Number(item.sortAt) || 0,
     description: String(item.description || "").trim(),
-    images: (Array.isArray(item.images) ? item.images : []).map((src) => String(src || "").trim()).filter((src) => src.startsWith("https://") && src.includes("/attachments/")).slice(0, 2),
+    images: (Array.isArray(item.images) ? item.images : []).map((src) => String(src || "").trim()).filter(allowedImage).slice(0, 2),
     links: (Array.isArray(item.links) ? item.links : []).map((link) => ({
       href: String(link?.href || "").trim(),
       text: String(link?.text || "").trim(),
@@ -194,23 +195,58 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function portal(path, body) {
-  let response;
+function allowedImage(src) {
+  if (src.startsWith("/Announcement%20photos/") || src.startsWith("/Announcement photos/")) return true;
+  return src.startsWith("https://") && src.includes("/attachments/");
+}
+
+let boardPromise = null;
+
+function loadBoard() {
+  if (!boardPromise) {
+    boardPromise = fetch("/school/board.json").then(async (response) => {
+      if (!response.ok) throw new Error("ManageBac lists didn’t load.");
+      const data = await response.json();
+      if (!data || typeof data !== "object") throw new Error("ManageBac lists didn’t load.");
+      return data;
+    }).catch((error) => {
+      boardPromise = null;
+      throw error;
+    });
+  }
+  return boardPromise;
+}
+
+async function postJson(path, body) {
   try {
-    response = await fetch(path, {
+    const response = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(body || {}),
     });
+    const type = response.headers.get("content-type") || "";
+    if (!type.includes("json")) return null;
+    const data = await response.json().catch(() => null);
+    return data && typeof data === "object" ? data : null;
   } catch {
-    throw new Error("Couldn’t reach the ORDUP server. Start it with python3 server.py.");
+    return null;
   }
-  const type = response.headers.get("content-type") || "";
-  const data = type.includes("json") ? await response.json().catch(() => null) : null;
-  if (!data || typeof data !== "object") {
-    throw new Error("Start ORDUP with python3 server.py so it can open ManageBac.");
+}
+
+async function portal(path, body) {
+  const posted = await postJson(path, body);
+  if (posted) return posted;
+  if (path.endsWith("/login")) return { state: "ready", skipped: true };
+  if (path.endsWith("/status")) return { state: "ready" };
+  const board = await loadBoard();
+  if (path.endsWith("/tasks")) return { tasks: Array.isArray(board.tasks) ? board.tasks : [] };
+  if (path.endsWith("/announcements")) {
+    return {
+      year: Array.isArray(board.year) ? board.year : [],
+      classes: Array.isArray(board.classes) ? board.classes : [],
+    };
   }
-  return data;
+  throw new Error("ManageBac lists didn’t load.");
 }
 
 function importTask(state, remote, context) {

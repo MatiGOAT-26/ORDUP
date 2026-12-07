@@ -1,8 +1,8 @@
 import { prepareModel, respond, respondChoice } from "./ai.js";
 import { blockLength, choreRepeatLabel, choreStep, classEndNotices, estimateMinutes, guessChoreMinutes, nextChoreDate, observedWork, pickRecommendations, recommend, repackSchedule, retuneFuture, shiftStaleSessions, subjectById, taskById } from "./engine.js";
-import { apiHostFor, beginSignIn, isConnected, normalizeSchool, profileFromGoogleName, schoolHostFromEmail, schoolMatchesEmail, syncManageBac } from "./managebac.js";
+import { apiHostFor, beginSignIn, isConnected, normalizeSchool, profileFromGoogleName, schoolHostFromEmail, schoolMatchesEmail, syncManageBac } from "./managebac.js?v=89";
 import { blankManagebac } from "./model.js";
-import { liveCountdown, render } from "./render.js";
+import { liveCountdown, render } from "./render.js?v=89";
 import { appearanceOf, applyAppearance, DEFAULT_APPEARANCE, fillFontList, GOOGLE_FONTS } from "./theme.js";
 import {
   addDays,
