@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 import mb_browser
 
 HOST = "0.0.0.0"
-PORT = 8777
+PORT = int(os.environ.get("PORT", "8777"))
 SUPABASE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "supabase.local.json")
 MAPS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "maps.local.json")
 FEEDBACK_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "feedback")
