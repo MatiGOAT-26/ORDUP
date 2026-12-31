@@ -271,7 +271,12 @@ def supabase_config():
 def supabase_google_page(config):
     payload = json.dumps(config).replace("<", "\\u003c")
     return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>Sign in</title>
+<link rel="icon" href="/favicon.ico?v=3" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=3">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png?v=3">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3">
+</head>
 <body>
 <p>Opening Supabase…</p>
 <script id="ordup-supabase" type="application/json">{payload}</script>
