@@ -62,7 +62,7 @@ export function render(state) {
     <div class="shell ${state.ui.sheet ? "sheet-open" : ""}">
       <aside class="sidebar">
         <div class="brand">
-          <img class="app-logo" src="logo.png" alt="" />
+          <img class="app-logo" src="logo.png?v=2" alt="" />
           <div>
             <strong>ORDUP</strong>
             <p>Your school day, in order.</p>
@@ -82,7 +82,7 @@ export function render(state) {
       <div class="stage">
         <header class="topbar">
           <div class="top-title">
-            <img class="app-logo" src="logo.png" alt="ORDUP" />
+            <img class="app-logo" src="logo.png?v=2" alt="ORDUP" />
             <div>
               <p class="eyebrow">ORDUP</p>
               <h1>${title}</h1>
@@ -1309,7 +1309,7 @@ function onboard(state, today) {
   if (step === 0) {
     return `
       <section class="welcome">
-        <img class="app-logo" src="logo.png" alt="ORDUP" />
+        <img class="app-logo" src="logo.png?v=2" alt="ORDUP" />
         <p class="kicker">ORDUP</p>
         <h1>Login with Google</h1>
         ${googleButton(Boolean(draft.busy))}

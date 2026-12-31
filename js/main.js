@@ -2,7 +2,7 @@ import { prepareModel, respond, respondChoice } from "./ai.js";
 import { blockLength, choreRepeatLabel, choreStep, classEndNotices, estimateMinutes, guessChoreMinutes, nextChoreDate, observedWork, pickRecommendations, recommend, repackSchedule, retuneFuture, shiftStaleSessions, subjectById, taskById } from "./engine.js";
 import { apiHostFor, beginSignIn, isConnected, managebacLoginUrl, normalizeSchool, profileFromGoogleName, schoolHostFromEmail, schoolMatchesEmail, syncManageBac } from "./managebac.js?v=90";
 import { blankManagebac } from "./model.js";
-import { liveCountdown, render } from "./render.js?v=90";
+import { liveCountdown, render } from "./render.js?v=91";
 import { appearanceOf, applyAppearance, DEFAULT_APPEARANCE, fillFontList, GOOGLE_FONTS } from "./theme.js";
 import {
   addDays,
